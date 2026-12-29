@@ -11,7 +11,7 @@
 ![GitHub release](https://img.shields.io/github/release/Sid-1996/BrownDust2-Beat-Helper?style=flat-square)
 ![GitHub contributors](https://img.shields.io/github/contributors/Sid-1996/BrownDust2-Beat-Helper?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows-blue?style=flat-square)
-![Language](https://img.shields.io/badge/language-AutoHotkey%20v2-red?style=flat-square)
+![Language](https://img.shields.io/badge/language-Rust%2FSlint-orange?style=flat-square)
 
 <p align="center">
   <img src="assets/slap-logo-badge.png" alt="Slap Slap Pop" width="440">
@@ -26,151 +26,151 @@
 
 ## 🇹🇼 繁體中文
 
-AutoHotkey v2 工具，專為 **棕色塵埃2** 音樂小遊戲自動化設計。  
-具備拖曳可調整大小的偵測覆蓋層、顏色偵測、多區域支援和基於INI的設定功能。  
-完美實現完美節拍，不再有手指疲勞。
+**Rust / Slint** 原生 Windows 工具，專為 **棕色塵埃2** 音樂小遊戲自動化設計。  
+具備原生拖曳縮放的偵測框、DXGI 高速顏色偵測、三色獨立開關、綠色長音優化、INI 設定檔相容舊版。
 
 ### ✨ 功能特色
-- **拖曳可調大小偵測框** — 自由對準遊戲判定區域
-- **顏色偵測自動點擊** — 精準觸發節拍，降低失誤率
-- **多區域同步運作** — 支援多個偵測框同時工作
-- **設定檔儲存/載入** — INI 檔自動保存上次設定
-- **管理員權限檢查** — 確保遊戲控制權限正常
-- **多語言介面** — 支援繁體中文和英文切換
+- **原生拖曳縮放偵測框 (F3)** — 中心拖移、四角四邊縮放、外部點擊不誤觸，無需管理員權限
+- **DXGI Desktop Duplication 高速偵測** — 子毫秒級畫面擷取，延遲遠低於傳統 PixelSearch
+- **三色偵測獨立開關** — 藍色單擊、紅色長按、綠色持續按壓可單獨啟停，配合手動協作
+- **綠色 Hold 優化** — 同側優先釋放、50 ms 寬限期吸收閃爍、新偵測階段自動釋放殘留按鍵
+- **連擊模式** — 黑色標記觸發 Z / 交替點擊，最長 80 次
+- **設定檔完整相容** — `Brown_Dust2_Settings.ini` 格式不變，可與舊版 AHK 互換使用
+- **多語言介面** — 繁體中文 / English 即時切換
+- **GitHub Pages 官網** — https://sid-1996.github.io/BrownDust2-Beat-Helper/
 
 ### 📦 安裝需求
 - Windows 10 / 11
-- [AutoHotkey v2](https://www.autohotkey.com/)
 - 棕色塵埃 2（Brown Dust 2）
+- **無需安裝 AutoHotkey**，單一 EXE 即可執行
 
 ### 🚀 使用方法
-1. 安裝 AutoHotkey v2
-2. 下載本專案並解壓縮
-3. 執行 `src\BrownDust2 Beat Helper.ahk`（建議以管理員身份）
-4. 調整偵測框位置與大小，點擊啟動
-5. 開始音樂小遊戲，享受穩定輸出
+1. 從 [Releases](https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases) 下載 `BrownDust2-Beat-Helper-v1.0.3.zip`
+2. 解壓縮到任意資料夾
+3. 雙擊 `bd2-beat-helper.exe` 執行（**不需管理員權限**；若遊戲以管理員執行需向其發送按鍵，請自行右鍵「以管理員身分執行」）
+4. 按 **F1** 恢復預設座標（1920×1080）
+5. 按 **F3** 顯示三個紅框，拖曳調整位置與大小對準遊戲判定區
+6. 按 **F4** 開啟自動化，開始遊戲
+7. 按 **F12** 安全退出（自動釋放按鍵並存檔）
 
-### � F3 偵測框位置示範
-按 F3 顯示偵測框後，可拖拽調整位置。以下是建議的偵測框位置配置：
+### ⌨️ 操作鍵總覽
+| 按鍵 | 功能 |
+|------|------|
+| **F1** | 恢復預設座標 |
+| **F3** | 顯示 / 隱藏偵測紅框（可拖曳移動、四角縮放） |
+| **F4** | 開啟 / 關閉自動化 |
+| **F12** | 安全退出（釋放按鍵、存檔） |
 
-![F3 Position Demo](assets/image.png)
+### 🎨 偵測框說明
+- 🔵 **左側按鈕框** — 對準遊戲左側判定區（Z / X）
+- 🔴 **右側按鈕框** — 對準遊戲右側判定區（/ / .）
+- ⚫ **連擊區域框** — 對準遊戲底部連擊判定區（Z 交替 /）
 
-**偵測框說明：**
-- 🔵 **左側按鈕框** - 對準遊戲左側按鈕區域
-- 🔴 **右側按鈕框** - 對準遊戲右側按鈕區域  
-- ⚫ **連擊區域框** - 對準遊戲底部連擊判定區域
+### 🎛️ 參數面板
+- **顏色容錯率 (1–50)** — 像素級容差，預設 10
+- **打擊偵測開關** — 三個獨立 checkbox：藍色單擊、紅色長按、綠色持續按壓
+- **語言切換** — 繁體中文 / English
 
-**調整技巧：**
-- 拖拽紅框中央移動位置
-- 拖拽四個黃色角落調整大小
-- 按住滑鼠左鍵進行拖拽操作
-- 設定會自動儲存到 `Brown_Dust2_Settings.ini`
-
-### � 下載與使用
-- 直接下載並執行：  
-  [點此下載最新 Release](https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases)  
-- 或查看原始碼：  
-  [BrownDust2 Beat Helper.ahk](./src/BrownDust2%20Beat%20Helper.ahk)
+### 📥 下載
+- **建議**：下載 Zip 解壓縮後使用  
+  [最新 Release：BrownDust2-Beat-Helper-v1.0.3.zip](https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases)
+- 原始碼：[rust/](rust/) 資料夾
 
 ### 🔄 更新日誌
 
-#### v1.0.2 (2026-06-08)
-**Bug 修復與 i18n 強化**
-- 🐛 **語言系統修復** - 重寫 LoadLanguage，解決 IniRead 列舉錯誤與空白值破壞問題
-- 🐛 **Overlay 控制項錯位修復** - 修正 UpdateOverlayControls ClassNN 對應，補上四角點擊區定位
-- 🐛 **Tooltip Timer 洩漏修復** - 舊 timer 不再提前清除新 tooltip
-- 🌐 **全面 i18n** - 狀態列、tooltip 訊息改為 GetText()，新增 3 組語言 keys
-- 🔧 **建置腳本** - 新增 build.ps1，一鍵編譯 exe 並打包 zip
-- 🔧 **錯誤處理改善** - 錯誤訊息不再覆蓋剪貼簿，改寫入 error.log
+#### v1.0.3 (2026-12-30) — **首個 Rust/Slint 版本，完全取代 AHK**
+- ✅ **原生視窗拖拽縮放**：中心拖移、四角四邊縮放、外部點擊不誤觸
+- ✅ **移除強制管理員提權**：雙擊即跑，需向遊戲發送按鍵時請自行以管理員啟動
+- ✅ **三色偵測獨立開關**：藍色單擊、紅色長按、綠色持續按壓可單獨啟停
+- ✅ **綠色 Hold 優化**：同側優先釋放、50 ms 寬限期、新偵測階段自動釋放殘留按鍵
+- ✅ **GitHub Pages 官網**：https://sid-1996.github.io/BrownDust2-Beat-Helper/
+- ✅ **資產更新**：Slap Slap Pop 角色卡片橫幅 + 去背 Logo（天空色合成，無毛邊）
+- 🗑️ **淘汰 AHK 版本**：移除 src/*.ahk、build.ps1、舊版建置產物
 
-#### v2.1 (2026-05-02)
-**拖拽體驗大幅優化**
-- ✨ **平滑拖拽** - 修復拖拽移動時的劇烈抖動，實現絕對流暢的視覺效果
-- 🎯 **精準調整** - 修復調整大小時的抖動問題，紅框完美跟隨黑色方塊
-- 📍 **位置修正** - 解決方框跳回(0,0)的異常，確保在使用者調整位置正確停留
-- 🎨 **視覺一致** - 所有邊框、角落、文字控制項即時更新，無延遲顯示
-- ⚡ **性能優化** - 降低更新頻率至30FPS，加入插值算法，減少CPU使用
-- 🌐 **多語言支援** - 新增繁體中文和英文介面切換功能
+#### v1.0.2 (2026-06-08) — AHK 版本最終釋出
+- 🐛 語言系統重寫、Overlay 控制項錯位修復、Tooltip Timer 洩漏修復
+- 🌐 全面 i18n、build.ps1 一鍵建置、錯誤處理改善
 
 ### ⚠️ 注意事項
 - 偵測框需對準遊戲內判定區域才能正確運作
-- 遊戲更新可能影響顏色判斷，需要調整設定
+- 遊戲更新可能影響顏色判斷，需調整顏色容錯率或關閉不穩定的偵測
 - 僅供個人娛樂用途，禁止商業用途與競賽作弊
+- F12 全域熱鍵若被其他程式佔用會失敗（已記錄錯誤日誌）
 
 ---
 
 ## 🇺🇸 English
 
-AutoHotkey v2 tool for **Brown Dust 2** music mini-game automation.  
-Features draggable & resizable detection overlays, color detection, multi-zone support, and INI-based settings.  
-Perfect for hitting perfect beats without finger fatigue.
+**Rust / Slint** native Windows tool for **Brown Dust 2** music mini-game automation.  
+Features native drag-resize detection overlays, DXGI high-speed color detection, per-color toggles, green-hold optimization, and INI settings compatible with the legacy AHK build.
 
 ### ✨ Features
-- **Draggable & Resizable Detection Boxes** — Freely align with game detection areas
-- **Color Detection Auto-Click** — Precise beat triggering with reduced error rates
-- **Multi-Zone Synchronous Operation** — Support multiple detection boxes working simultaneously
-- **INI Settings Save/Load** — Automatically save previous settings to INI file
-- **Admin Permission Check** — Ensure proper game control permissions
-- **Multi-Language Interface** — Support Traditional Chinese and English switching
+- **Native Drag-Resize Detection Boxes (F3)** — Centre drag, 4-corner/4-edge resize, outside clicks ignored; no admin required
+- **DXGI Desktop Duplication High-Speed Detection** — Sub-millisecond frame capture, far lower latency than legacy PixelSearch
+- **Per-Color Detection Toggles** — Blue tap, Pink long-press, Green hold can be enabled/disabled independently for manual collaboration
+- **Green Hold Optimization** — Same-side-only release, 50 ms grace period absorbs flicker, new detection session auto-releases stuck keys
+- **Rapid Hit Mode** — Black marker triggers alternating Z / every 10 ms up to 80 hits
+- **Full Settings Compatibility** — `Brown_Dust2_Settings.ini` format unchanged, interchangeable with legacy AHK build
+- **Multi-Language UI** — Traditional Chinese / English live switching
+- **GitHub Pages Site** — https://sid-1996.github.io/BrownDust2-Beat-Helper/
 
 ### 📦 Requirements
 - Windows 10 / 11
-- [AutoHotkey v2](https://www.autohotkey.com/)
 - Brown Dust 2
+- **No AutoHotkey needed** — single portable EXE
 
 ### 🚀 How to Use
-1. Install AutoHotkey v2
-2. Download and extract this project
-3. Run `src\BrownDust2 Beat Helper.ahk` (recommended as administrator)
-4. Adjust detection box position and size, then click to start
-5. Begin the music mini-game and enjoy stable performance
+1. Download `BrownDust2-Beat-Helper-v1.0.3.zip` from [Releases](https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases)
+2. Extract to any folder
+3. Double-click `bd2-beat-helper.exe` (**no admin required**; if the game runs elevated and you need key injection, right-click → "Run as administrator")
+4. Press **F1** to restore default coordinates (1920×1080)
+5. Press **F3** to show three red boxes; drag to align with game hit zones
+6. Press **F4** to start automation, then play the mini-game
+7. Press **F12** to exit safely (releases keys, saves settings)
 
-### 📐 F3 Detection Box Position Demo
-Press F3 to display detection boxes, then drag to adjust positions. Here's the recommended detection box configuration:
+### ⌨️ Hotkeys
+| Key | Action |
+|-----|--------|
+| **F1** | Restore default coordinates |
+| **F3** | Show / hide detection boxes (draggable, resizable) |
+| **F4** | Toggle automation on / off |
+| **F12** | Safe exit (release keys, save) |
 
-![F3 Position Demo](assets/image.png)
+### 🎨 Detection Boxes
+- 🔵 **Left Button Box** — Align with left hit zone (Z / X)
+- 🔴 **Right Button Box** — Align with right hit zone (/ / .)
+- ⚫ **Rapid Hit Box** — Align with bottom rapid zone (alternating Z /)
 
-**Detection Box Guide:**
-- 🔵 **Left Button Box** - Align with game left button area
-- 🔴 **Right Button Box** - Align with game right button area  
-- ⚫ **Rapid Hit Box** - Align with game bottom rapid hit detection area
+### 🎛️ Parameters Panel
+- **Color Tolerance (1–50)** — Per-pixel tolerance, default 10
+- **Hit Detection Toggles** — Three independent checkboxes: Blue tap, Pink long-press, Green hold
+- **Language** — Traditional Chinese / English
 
-**Adjustment Tips:**
-- Drag the center of red boxes to move position
-- Drag the four yellow corners to resize
-- Hold left mouse button to perform drag operations
-- Settings are automatically saved to `Brown_Dust2_Settings.ini`
-
-### 📥 Download & Usage
-- Direct download and run:  
-  [Download Latest Release](https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases)  
-- Or view source code:  
-  [BrownDust2 Beat Helper.ahk](./src/BrownDust2%20Beat%20Helper.ahk)
+### 📥 Download
+- **Recommended**: Download Zip, extract, run  
+  [Latest Release: BrownDust2-Beat-Helper-v1.0.3.zip](https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases)
+- Source code: [`rust/`](rust/) folder
 
 ### 🔄 Changelog
 
-#### v1.0.2 (2026-06-08)
-**Bug Fixes & i18n Enhancements**
-- 🐛 **Language system rewrite** - Fixed IniRead enumeration and space-stripping bugs in LoadLanguage
-- 🐛 **Overlay control mapping fix** - Corrected UpdateOverlayControls ClassNN offsets; restored corner click zones
-- 🐛 **Tooltip timer leak fix** - Old timers no longer prematurely clear new tooltips
-- 🌐 **Full i18n coverage** - Status bar and tooltips now use GetText(); added 3 missing language keys
-- 🔧 **Build script** - Added build.ps1 for one-click .exe compilation and .zip packaging
-- 🔧 **Error handling** - Errors now written to error.log instead of overwriting clipboard
+#### v1.0.3 (2026-12-30) — **First Rust/Slint release, fully replaces AHK**
+- ✅ Native drag-resize overlays: centre drag, 4-corner/4-edge resize, outside clicks ignored
+- ✅ No forced UAC elevation: runs at medium integrity; opt-in admin only if game requires it
+- ✅ Per-color detection toggles: Blue tap, Pink long-press, Green hold independently switchable
+- ✅ Green hold refined: same-side-only release, 50 ms grace, auto-release on new session
+- ✅ GitHub Pages site: https://sid-1996.github.io/BrownDust2-Beat-Helper/
+- ✅ Assets: Slap Slap Pop cards banner + cutout logo (sky composite, no fringe)
+- 🗑️ AHK build retired: removed src/*.ahk, build.ps1, legacy artifacts
 
-#### v2.1 (2026-05-02)
-**Drag Experience Major Optimization**
-- ✨ **Smooth Dragging** - Fixed severe jitter when dragging movement, achieving absolutely smooth visual effects
-- 🎯 **Precision Adjustment** - Fixed jitter issues when resizing, red boxes perfectly follow black boxes
-- 📍 **Position Correction** - Resolved anomaly of boxes jumping to (0,0), ensuring correct positioning after user adjustment
-- 🎨 **Visual Consistency** - All borders, corners, and text controls update instantly without delay
-- ⚡ **Performance Optimization** - Reduced update frequency to 30FPS, added interpolation algorithms, reduced CPU usage
-- 🌐 **Multi-Language Support** - Added Traditional Chinese and English interface switching
+#### v1.0.2 (2026-06-08) — Final AHK release
+- 🐛 Language system rewrite, overlay control mapping fix, tooltip timer leak fix
+- 🌐 Full i18n, build.ps1 one-click build, improved error handling
 
 ### ⚠️ Important Notes
-- Detection boxes must align with game detection areas to function properly
-- Game updates may affect color detection, requiring setting adjustments
-- For personal entertainment use only, commercial use and competition cheating prohibited
+- Detection boxes must align with in-game hit zones to function
+- Game updates may affect color detection; adjust tolerance or disable unstable channels
+- For personal entertainment only; commercial use and competitive cheating prohibited
+- F12 global hotkey may fail if another app holds it (logged in stderr)
 
 ---
 
