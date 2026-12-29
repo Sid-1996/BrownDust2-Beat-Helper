@@ -13,7 +13,7 @@
 #### 報告問題
 - 使用 GitHub Issues 來回報 bug
 - 請提供詳細的錯誤訊息和重現步驟
-- 包含您的作業系統和 AutoHotkey 版本資訊
+- 包含您的作業系統與軟體版本資訊 (v1.x.x)
 
 #### 功能建議
 - 使用 GitHub Issues 來提出新功能建議
@@ -29,7 +29,7 @@
 
 ### 📝 程式碼規範
 
-- 使用 AutoHotkey v2 語法
+- 使用 Rust / Slint（`rust/` 目錄）
 - 遵循現有的程式碼風格
 - 為新功能添加適當的註解
 - 確保程式碼通過基本測試
@@ -62,11 +62,11 @@ Thank you for your interest in the BrownDust2 Beat Helper project! We welcome al
 #### Reporting Issues
 - Use GitHub Issues to report bugs
 - Please provide detailed error messages and reproduction steps
-- Include your operating system and AutoHotkey version information
+- Include your operating system and app version information (v1.x.x)
 
 #### Feature Suggestions
 - Use GitHub Issues to propose new features
-- Please describe the use case and expected效果 in detail
+- Please describe the use case and expected effect in detail
 - Consider the impact of the feature on other users
 
 #### Code Contributions
@@ -78,7 +78,7 @@ Thank you for your interest in the BrownDust2 Beat Helper project! We welcome al
 
 ### 📝 Code Standards
 
-- Use AutoHotkey v2 syntax
+- Use Rust / Slint (under `rust/`)
 - Follow existing code style
 - Add appropriate comments for new features
 - Ensure code passes basic testing
@@ -105,8 +105,7 @@ If you want to add new language support:
 ## 📧 聯絡方式
 
 如有任何問題或建議，請通過以下方式聯繫：
-- GitHub Issues: [Create New Issue](https://github.com/your-username/BrownDust2-Beat-Helper/issues/new)
-- Email: your-email@example.com
+- GitHub Issues: [Create New Issue](https://github.com/Sid-1996/BrownDust2-Beat-Helper/issues/new)
 
 ---
 

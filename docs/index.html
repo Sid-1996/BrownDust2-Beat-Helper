@@ -82,8 +82,8 @@
 <body>
 <header>
   <img class="logo" src="assets/slap-logo.png" alt="Slap Slap Pop">
-  <h1>棕色塵埃2 音遊手殘救星 v1.0.2</h1>
-  <p>DXGI Turbo · Rust / AutoHotkey v2 — 專為《棕色塵埃2》節奏小遊戲設計的自動節奏助手</p>
+  <h1>棕色塵埃2 音遊手殘救星 v1.0.3</h1>
+  <p>DXGI Turbo · Rust / Slint — 專為《棕色塵埃2》節奏小遊戲設計的自動節奏助手</p>
 </header>
 
 <img class="cards" src="assets/slap-cards.png" alt="Slap Slap Pop 角色卡片：Venaka、Zenith、Eclipse、Teresse、Nebris">
@@ -91,16 +91,17 @@
 <main>
   <div class="download">
     <a href="https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases">⬇ 前往 GitHub Releases 下載</a>
-    <small>Windows 10 / 11 · 解壓縮後以管理員身份執行主程式</small>
+    <small>Windows 10 / 11 · 解壓縮後雙擊執行即可（不需管理員權限；若遊戲以管理員執行再自行右鍵「以管理員身分執行」）</small>
   </div>
 
   <section>
     <h2>✨ 功能特色</h2>
     <ul>
       <li>DXGI Desktop Duplication 高速擷取，偵測延遲遠低於傳統 PixelSearch</li>
-      <li>三個可拖拽、縮放的偵測紅框（F3），位置自動存檔</li>
+      <li>原生可拖拽、縮放的偵測紅框（F3），支援四角四邊縮放且外部點擊不誤觸，位置自動存檔</li>
       <li>四種音符自動處理：連擊、長按序列、單擊與綠色持續按壓（hold）</li>
-      <li>顏色容錯率可調（1–50），INI 設定與 AHK 版完全相容，可互換使用</li>
+      <li>三色偵測獨立開關（藍色單擊、紅色長按、綠色持續按壓），可搭配手動協作</li>
+      <li>顏色容錯率可調（1–50），INI 設定與舊版 AHK 完全相容，可互換使用</li>
       <li>繁體中文 / English 雙語介面</li>
     </ul>
   </section>
@@ -109,7 +110,7 @@
     <h2>⌨️ 操作說明</h2>
     <ul>
       <li><kbd>F1</kbd> 恢復預設座標（1920×1080）</li>
-      <li><kbd>F3</kbd> 顯示 / 隱藏偵測紅框（中央拖移、四角縮放）</li>
+      <li><kbd>F3</kbd> 顯示 / 隱藏偵測紅框（中央拖移、四角四邊縮放）</li>
       <li><kbd>F4</kbd> 開啟 / 關閉自動化</li>
       <li><kbd>F12</kbd> 安全退出（自動放開按鍵並存檔）</li>
     </ul>
