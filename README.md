@@ -13,6 +13,13 @@
 ![Platform](https://img.shields.io/badge/platform-Windows-blue?style=flat-square)
 ![Language](https://img.shields.io/badge/language-AutoHotkey%20v2-red?style=flat-square)
 
+<p align="center">
+  <img src="assets/slap-logo-badge.png" alt="Slap Slap Pop" width="440">
+</p>
+<p align="center">
+  <img src="assets/slap-cards.png" alt="Slap Slap Pop 角色卡片" width="860">
+</p>
+
 **[繁體中文](#-繁體中文) | [English](#english)**
 
 ---

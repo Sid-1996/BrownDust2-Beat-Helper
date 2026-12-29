@@ -1,0 +1,352 @@
+import { Button, CheckBox, ComboBox, Slider, VerticalBox, HorizontalBox } from "std-widgets.slint";
+
+// A titled card. Children are laid out vertically below the title.
+component Card inherits Rectangle {
+    in property <string> title;
+    background: #ffffff;
+    border-color: #dde3ec;
+    border-width: 1px;
+    border-radius: 10px;
+    VerticalLayout {
+        padding-top: 28px;
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-bottom: 12px;
+        spacing: 5px;
+        @children
+    }
+    Rectangle {
+        x: 16px;
+        y: 10px;
+        width: 4px;
+        height: 15px;
+        border-radius: 2px;
+        background: #2f6fed;
+    }
+    Text {
+        x: 26px;
+        y: 9px;
+        text: root.title;
+        color: #1f2a44;
+        font-size: 14px;
+        font-weight: 700;
+    }
+}
+
+component InfoLine inherits HorizontalBox {
+    in property <string> text;
+    in property <color> tint: #2f6fed;
+    spacing: 8px;
+    Text {
+        text: "•";
+        width: 12px;
+        color: root.tint;
+        font-size: 16px;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.text;
+        color: #3a4658;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+        wrap: no-wrap;
+        horizontal-stretch: 1;
+    }
+}
+
+export component App inherits Window {
+    title: "BrownDust2 Beat Helper";
+    preferred-width: 560px;
+    preferred-height: 1080px;
+    min-width: 500px;
+    min-height: 1040px;
+    background: #e9eef5;
+
+    // --- text (all from lang/*.ini) ---
+    in property <string> heading;
+    in property <string> subheading;
+    in property <string> status-running;
+    in property <string> status-stopped;
+    in property <string> lang-label;
+    in property <[string]> languages: [];
+    in property <int> lang-index: 0;
+    in property <string> sys-title;
+    in property <string> sys-res;
+    in property <string> sys-diff;
+    in property <string> sys-perm;
+    in property <string> ctrl-title;
+    in property <string> ctrl-f1;
+    in property <string> ctrl-f3;
+    in property <string> ctrl-f4;
+    in property <string> ctrl-f12;
+    in property <string> ctrl-warn;
+    in property <string> ctrl-drag;
+    in property <string> param-title;
+    in property <string> tol-label;
+    in property <string> tol-hint;
+    in property <string> detect-title;
+    in property <string> blue-label;
+    in property <string> pink-label;
+    in property <string> green-label;
+    in property <string> btn-start;
+    in property <string> btn-stop;
+    in property <string> btn-overlay;
+    in property <string> btn-restore;
+    in property <string> btn-exit;
+    in property <string> footer;
+
+    // --- state ---
+    in property <bool> running: false;
+    in property <int> hits: 0;
+    in-out property <int> tolerance: 10;
+    in-out property <bool> enable-blue: true;
+    in-out property <bool> enable-pink: true;
+    in-out property <bool> enable-green: true;
+    in property <string> toast;
+
+    callback toggle-automation();
+    callback restore-defaults();
+    callback toggle-overlay();
+    callback exit-app();
+    callback language-changed(int);
+    callback tolerance-changed(int);
+    callback detect-changed(string, bool);
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+
+        // --- header banner ---
+        Rectangle {
+            height: 64px;
+            border-radius: 12px;
+            background: #1b2540;
+            HorizontalBox {
+                padding-top: 10px;
+                padding-bottom: 10px;
+                padding-left: 16px;
+                padding-right: 12px;
+                spacing: 10px;
+                VerticalLayout {
+                    spacing: 3px;
+                    Text {
+                        text: root.heading;
+                        color: white;
+                        font-size: 15px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.subheading;
+                        color: #8fa3c8;
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("assets/slap-logo.png");
+                        width: 96px;
+                        height: 42px;
+                        image-fit: contain;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 106px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: root.running ? #1f9d55 : #6b7686;
+                        Text {
+                            text: root.running ? root.status-running : root.status-stopped;
+                            color: white;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- character cards banner ---
+        Rectangle {
+            height: 92px;
+            border-radius: 10px;
+            background: #bfe9f7;
+            clip: true;
+            Image {
+                source: @image-url("assets/slap-cards.png");
+                width: 100%;
+                height: 100%;
+                image-fit: contain;
+            }
+        }
+
+        // --- language ---
+        HorizontalBox {
+            height: 34px;
+            spacing: 10px;
+            Text {
+                text: root.lang-label;
+                color: #1f2a44;
+                font-size: 13px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: root.languages;
+                current-index: root.lang-index;
+                selected(value) => { root.language-changed(self.current-index); }
+            }
+        }
+
+        // --- system requirements ---
+        Card {
+            vertical-stretch: 0;
+            title: root.sys-title;
+            InfoLine { text: root.sys-res; }
+            InfoLine { text: root.sys-diff; }
+            InfoLine { text: root.sys-perm; tint: #1f9d55; }
+        }
+
+        // --- controls ---
+        Card {
+            vertical-stretch: 0;
+            title: root.ctrl-title;
+            InfoLine { text: root.ctrl-f1; tint: #1f9d55; }
+            InfoLine { text: root.ctrl-f3; tint: #1f9d55; }
+            InfoLine { text: root.ctrl-f4; tint: #1f9d55; }
+            InfoLine { text: root.ctrl-f12; tint: #1f9d55; }
+            InfoLine { text: root.ctrl-warn; tint: #d93025; }
+            InfoLine { text: root.ctrl-drag; tint: #8e44ad; }
+        }
+
+        // --- parameters ---
+        Card {
+            vertical-stretch: 0;
+            title: root.param-title;
+            HorizontalBox {
+                height: 34px;
+                spacing: 12px;
+                Text {
+                    text: root.tol-label;
+                    color: #3a4658;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                Slider {
+                    value: root.tolerance;
+                    minimum: 1;
+                    maximum: 50;
+                    changed(value) => { root.tolerance-changed(Math.round(value)); }
+                }
+                Rectangle {
+                    width: 46px;
+                    height: 26px;
+                    border-radius: 6px;
+                    background: #eef3fb;
+                    border-color: #c5d2e8;
+                    border-width: 1px;
+                    Text {
+                        text: root.tolerance;
+                        color: #1f2a44;
+                        font-size: 13px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Text {
+                text: root.tol-hint;
+                color: #7b8794;
+                font-size: 11px;
+            }
+        }
+
+        // --- per-colour hit detection switches ---
+        Card {
+            vertical-stretch: 0;
+            title: root.detect-title;
+            HorizontalBox {
+                height: 30px;
+                CheckBox {
+                    text: root.blue-label;
+                    checked: root.enable-blue;
+                    toggled => { root.detect-changed("blue", self.checked); }
+                }
+            }
+            HorizontalBox {
+                height: 30px;
+                CheckBox {
+                    text: root.pink-label;
+                    checked: root.enable-pink;
+                    toggled => { root.detect-changed("pink", self.checked); }
+                }
+            }
+            HorizontalBox {
+                height: 30px;
+                CheckBox {
+                    text: root.green-label;
+                    checked: root.enable-green;
+                    toggled => { root.detect-changed("green", self.checked); }
+                }
+            }
+        }
+
+        // --- buttons (2x2 so long English labels never overflow) ---
+        VerticalLayout {
+            spacing: 10px;
+            HorizontalBox {
+                height: 38px;
+                spacing: 10px;
+                Button {
+                    text: root.running ? root.btn-stop : root.btn-start;
+                    primary: !root.running;
+                    clicked => { root.toggle-automation(); }
+                }
+                Button {
+                    text: root.btn-overlay;
+                    clicked => { root.toggle-overlay(); }
+                }
+            }
+            HorizontalBox {
+                height: 38px;
+                spacing: 10px;
+                Button {
+                    text: root.btn-restore;
+                    clicked => { root.restore-defaults(); }
+                }
+                Button {
+                    text: root.btn-exit;
+                    clicked => { root.exit-app(); }
+                }
+            }
+        }
+
+        // absorb leftover vertical space so cards keep their natural height
+        Rectangle { vertical-stretch: 1; }
+
+        // --- status strip ---
+        VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: root.toast;
+                color: #2f6fed;
+                font-size: 12px;
+                min-height: 16px;
+                max-height: 40px;
+                overflow: elide;
+            }
+            Text {
+                text: root.footer;
+                color: #8a95a5;
+                font-size: 11px;
+            }
+        }
+    }
+}
