@@ -115,5 +115,5 @@ By contributing to this project, you agree that your contributions will be licen
 
 ---
 
-感謝您的貢貢獻！🎉  
+感謝您的貢獻！🎉  
 Thank you for your contribution!🎉
