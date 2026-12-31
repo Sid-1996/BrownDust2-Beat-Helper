@@ -9,7 +9,7 @@ pub mod error;
 pub mod fixture;
 pub mod frame;
 
-use crate::core::profile::Regions;
+use crate::core::profile::PixelRegions;
 use crate::core::types::Frame;
 
 /// A source of composed desktop frames.
@@ -20,7 +20,7 @@ pub trait FrameSource {
     /// the previous frame still stands.
     fn grab(
         &mut self,
-        regions: &Regions,
+        regions: &PixelRegions,
         timeout_ms: u32,
     ) -> Result<Option<&Frame>, error::CaptureError>;
 }

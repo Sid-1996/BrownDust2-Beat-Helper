@@ -6,7 +6,7 @@
 use crate::capture::error::CaptureError;
 use crate::capture::FrameSource;
 use crate::core::fixture::{self, FixtureHeader};
-use crate::core::profile::{GameProfile, Regions};
+use crate::core::profile::{PixelRegions, RuntimeProfile};
 use crate::core::types::Frame;
 use std::io::Write;
 
@@ -48,7 +48,7 @@ impl Recorder {
     }
 
     /// Append one frame to the fixture.
-    pub fn record(&mut self, profile: &GameProfile, frame: &Frame) {
+    pub fn record(&mut self, profile: &RuntimeProfile, frame: &Frame) {
         let Some(inner) = self.inner.as_mut() else {
             return;
         };
@@ -69,7 +69,7 @@ impl Recorder {
 /// The same frames the tests use, so a recording can be replayed through
 /// the real worker without a game and without DXGI.
 pub struct FixtureSource {
-    profile: GameProfile,
+    profile: RuntimeProfile,
     frames: Vec<Frame>,
     index: usize,
 }
@@ -87,7 +87,7 @@ impl FixtureSource {
     }
 
     /// The settings the recording was made with.
-    pub fn profile(&self) -> &GameProfile {
+    pub fn profile(&self) -> &RuntimeProfile {
         &self.profile
     }
 }
@@ -95,7 +95,7 @@ impl FixtureSource {
 impl FrameSource for FixtureSource {
     fn grab(
         &mut self,
-        _regions: &Regions,
+        _regions: &PixelRegions,
         _timeout_ms: u32,
     ) -> Result<Option<&Frame>, CaptureError> {
         if self.index >= self.frames.len() {

@@ -1,10 +1,10 @@
-//! Actions reachable from the GUI and from hotkeys (F1/F3/F4/F12).
+//! Actions reachable from the GUI and from hotkeys.
 
 use crate::engine::events::{Event, EventKind};
 use crate::engine::worker;
 use crate::error::{AppError, InjectError, LangError, SettingsError};
 use crate::inject::ledger;
-use crate::settings::{DEFAULT_LEFT, DEFAULT_RAPID, DEFAULT_RIGHT};
+use crate::settings::model::{HotkeyAction, Settings};
 use crate::state::{lock, Shared};
 use crate::win;
 use std::sync::atomic::Ordering;
@@ -38,43 +38,47 @@ pub fn toggle_automation(s: &Arc<Shared>) {
     s.refresh();
 }
 
+/// Restore the default regions.
+///
+/// The defaults are fractions of the screen, so they land on the same
+/// place on every resolution: the box is recalculated, not moved back to
+/// the pixels of 1920x1080.
 pub fn restore_defaults(s: &Arc<Shared>) {
-    {
-        let mut st = lock(&s.settings);
-        st.left = DEFAULT_LEFT;
-        st.right = DEFAULT_RIGHT;
-        st.rapid = DEFAULT_RAPID;
-    }
-    save(s);
+    mutate(s, |settings| {
+        if let Some(profile) = settings.active_mut() {
+            profile.regions = crate::settings::model::Regions::defaults();
+        }
+    });
     win::post(s, win::MSG_SYNC_OVERLAYS);
     toast(s, "tooltip_restore");
 }
 
 pub fn set_tolerance(s: &Arc<Shared>, value: i32) {
-    lock(&s.settings).variation = value.clamp(1, 50);
-    save(s);
-    s.refresh();
+    mutate(s, |settings| {
+        if let Some(profile) = settings.active_mut() {
+            profile.colors.tolerance = value.clamp(1, 50);
+        }
+    });
 }
 
 /// Enable/disable detection for one colour ("blue" | "pink" | "green").
 pub fn set_color_detection(s: &Arc<Shared>, color: &str, enabled: bool) {
-    {
-        let mut st = lock(&s.settings);
+    mutate(s, |settings| {
+        let Some(profile) = settings.active_mut() else {
+            return;
+        };
         match color {
-            "blue" => st.enable_blue = enabled,
-            "pink" => st.enable_pink = enabled,
-            "green" => st.enable_green = enabled,
-            _ => return,
+            "blue" => profile.colors.enabled.blue = enabled,
+            "pink" => profile.colors.enabled.pink = enabled,
+            "green" => profile.colors.enabled.green = enabled,
+            _ => {}
         }
-    }
-    save(s);
-    s.refresh();
+    });
 }
 
 /// Switch language, persist it and re-label the window.
 pub fn set_language(s: &Arc<Shared>, ui: &crate::App, code: &str) {
-    lock(&s.settings).language = code.to_string();
-    save(s);
+    mutate(s, |settings| settings.global.language = code.to_string());
     *lock(&s.lang) = crate::lang::Lang::load(&s.lang_dir, code);
     crate::apply_texts(ui, s);
     s.refresh();
@@ -90,12 +94,63 @@ pub fn set_language(s: &Arc<Shared>, ui: &crate::App, code: &str) {
     }
 }
 
+/// Switch a hotkey on or off.
+///
+/// The key of an action is not arbitrary: the user picks one of a few
+/// candidates (or none at all), so the tool never swallows a key the game
+/// needs.
+pub fn set_hotkey_enabled(s: &Arc<Shared>, action: &str, enabled: bool) {
+    let Some(action) = HotkeyAction::from_str(action) else {
+        return;
+    };
+    mutate(s, |settings| {
+        if let Some(binding) = settings.hotkeys.get_mut(action.as_str()) {
+            binding.enabled = enabled;
+        }
+    });
+    toast(
+        s,
+        if enabled {
+            "tooltip_hotkey_enabled"
+        } else {
+            "tooltip_hotkey_disabled"
+        },
+    );
+}
+
+/// Start the tool again with administrator rights.
+///
+/// Only the user can decide that: the program never elevates itself.
+/// The keys are let go before the tool leaves.
+pub fn restart_as_admin(s: &Arc<Shared>) {
+    match crate::elevate::restart_as_admin() {
+        Ok(()) => {
+            // The elevated instance is running; this one leaves.
+            safe_exit(s);
+        }
+        Err(e) => s.report_error(&AppError::Settings(SettingsError::Io(e))),
+    }
+}
+
 pub fn safe_exit(s: &Arc<Shared>) {
     s.running.store(false, Ordering::Release);
     // The one release path: the ledger lets go of every key it holds.
     ledger::release_all_active();
     save(s);
     let _ = slint::quit_event_loop();
+}
+
+/// Change the settings and write them out.
+///
+/// The legacy ini file is written as well: it is the mirror the old build
+/// reads. It is only written when the user changed something, so the old
+/// settings survive an import untouched.
+fn mutate(s: &Arc<Shared>, f: impl FnOnce(&mut Settings)) {
+    let mut settings = lock(&s.settings).clone();
+    f(&mut settings);
+    s.apply_settings(settings);
+    s.mark_legacy_dirty();
+    save(s);
 }
 
 fn save(s: &Arc<Shared>) {

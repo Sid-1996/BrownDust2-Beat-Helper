@@ -9,6 +9,12 @@ rust-version = "1.96"
 build = "build.rs"
 
 [dependencies]
+# The settings of Phase 3: a typed model in TOML. serde gives the model its
+# types, toml reads and writes it, toml_edit keeps the comments and the
+# unknown keys of a file the user edited by hand.
+serde = { version = "1.0", features = ["derive"] }
+toml = "1.2"
+toml_edit = { version = "0.25", features = ["serde"] }
 # accessibility is off: it pulls windows 0.6x (raw-dylib), which needs dlltool
 # on the scoop rust-gnu toolchain. Everything else is Slint's default set.
 slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "compat-1-2"] }

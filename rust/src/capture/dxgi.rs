@@ -7,7 +7,7 @@
 use crate::capture::error::CaptureError;
 use crate::capture::frame::{bounding_box, copy_rows};
 use crate::capture::FrameSource;
-use crate::core::profile::Regions;
+use crate::core::profile::PixelRegions;
 use crate::core::types::Frame;
 use windows::core::Interface;
 use windows::Win32::Foundation::HMODULE;
@@ -84,7 +84,7 @@ impl DxgiSource {
     fn ingest(
         &mut self,
         resource: Option<IDXGIResource>,
-        regions: &Regions,
+        regions: &PixelRegions,
     ) -> Result<(), CaptureError> {
         let tex: ID3D11Texture2D = resource.unwrap().cast()?;
         let (bx, by, br, bb) = bounding_box(regions, self.output_size);
@@ -158,7 +158,11 @@ impl DxgiSource {
 }
 
 impl FrameSource for DxgiSource {
-    fn grab(&mut self, regions: &Regions, timeout_ms: u32) -> Result<Option<&Frame>, CaptureError> {
+    fn grab(
+        &mut self,
+        regions: &PixelRegions,
+        timeout_ms: u32,
+    ) -> Result<Option<&Frame>, CaptureError> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         match unsafe {

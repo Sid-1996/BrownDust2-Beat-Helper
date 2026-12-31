@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 //! BrownDust2 Beat Helper — Rust / Slint / DXGI build.
-//! Settings (`Brown_Dust2_Settings.ini`) and language packs (`lang/*.ini`)
-//! use the same files as the AHK version, so both builds can share them.
+//!
+//! The settings live in `%LOCALAPPDATA%\BrownDust2-Beat-Helper\settings.toml`
+//! (typed, versioned, hand editable). The legacy `Brown_Dust2_Settings.ini`
+//! of the AHK build is imported once and kept in sync afterwards, and the
+//! language packs (`lang/*.ini`) stay where they are.
 //!
 //! The failures are first class citizens: every error is a typed value
 //! with a message and an advice (`crate::error`), every event travels
@@ -14,6 +17,8 @@ mod actions;
 mod capture;
 mod core;
 mod diagnostics;
+mod display;
+mod elevate;
 mod engine;
 mod error;
 mod inject;
@@ -31,6 +36,7 @@ use crate::engine::events::{Event, EventKind};
 use crate::error::AppError;
 use crate::inject::ledger::{self, KeyLedger};
 use crate::inject::sendinput::SendInputInjector;
+use crate::settings::model::HotkeyAction;
 use crate::state::{lock, Shared};
 use slint::{ModelRc, VecModel};
 use std::sync::atomic::Ordering;
@@ -55,12 +61,45 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
-    let (settings_path, lang_dir) = settings::locate();
-    let st = settings::Settings::load(&settings_path);
-    let lg = lang::Lang::load(&lang_dir, &st.language);
+    // The screen in front of the user: the regions of the settings are
+    // fractions of it and are turned back into pixels with its size.
+    let display = display::Display::primary();
 
-    let diag = Arc::new(Diagnostics::new());
-    let shared = Arc::new(Shared::new(st, lg, settings_path, lang_dir, diag.clone()));
+    // The settings: the TOML file is the source of truth, the legacy ini
+    // file is imported once when there is no TOML file yet.
+    let toml_path = settings::paths::settings_file();
+    let ini_path = settings::paths::legacy_ini_file();
+    let lang_dir = settings::paths::lang_dir();
+    let outcome = settings::load_or_import(&toml_path, &ini_path, &display);
+    let imported = outcome.imported.len();
+    let st = outcome.settings;
+    let lg = lang::Lang::load(&lang_dir, &st.global.language);
+
+    // The log of the events follows the settings: the directory can be
+    // changed, and the file log can be switched off.
+    let log_dir: Option<std::path::PathBuf> = match st.global.log_path.as_ref() {
+        Some(p) if !p.trim().is_empty() => Some(std::path::PathBuf::from(p)),
+        _ => Some(settings::paths::log_dir()),
+    };
+    let diag = Arc::new(Diagnostics::with_log_dir(
+        log_dir.as_deref(),
+        st.global.log_to_file,
+    ));
+    let shared = Arc::new(Shared::new(
+        st,
+        lg,
+        display,
+        toml_path,
+        ini_path,
+        lang_dir,
+        diag.clone(),
+    ));
+
+    if let Some(reason) = outcome.error {
+        shared.report_error(&AppError::Settings(crate::error::SettingsError::Parse(
+            reason,
+        )));
+    }
 
     // The keys the pack does not hold are named right away, so the user
     // sees a readable text instead of an empty field.
@@ -90,8 +129,8 @@ fn main() {
     // admin broke the F3 overlay mouse hook (UIPI) and annoyed users;
     // overlay dragging is native now and does not need it. Note that
     // if the game itself runs elevated, UIPI may block SendInput from
-    // this process — users who need that can still right-click
-    // "Run as administrator" themselves.
+    // this process — the user can then restart the tool as
+    // administrator with the button in the interface.
     let ui = App::new().expect("create Slint window");
     apply_texts(&ui, &shared);
     sync(&ui, &shared);
@@ -122,6 +161,16 @@ fn main() {
         ui.on_detect_changed(move |color, enabled| {
             actions::set_color_detection(&s, color.as_str(), enabled)
         });
+    }
+    {
+        let s = shared.clone();
+        ui.on_hotkey_toggled(move |action, enabled| {
+            actions::set_hotkey_enabled(&s, action.as_str(), enabled)
+        });
+    }
+    {
+        let s = shared.clone();
+        ui.on_restart_as_admin(move || actions::restart_as_admin(&s));
     }
     {
         let s = shared.clone();
@@ -184,6 +233,13 @@ fn main() {
     // The welcome message goes first, so a later warning (language pack,
     // hotkeys) stays visible instead of being overwritten by it.
     shared.toast(lg_startup_text(&shared));
+    if imported > 0 {
+        let msg = {
+            let lg = lock(&shared.lang);
+            lg.format("settings_imported", &[("count", &imported.to_string())])
+        };
+        shared.toast(msg);
+    }
     if let Some(msg) = language_warning(&shared) {
         shared.toast(msg);
     }
@@ -326,7 +382,7 @@ fn is_elevated() -> bool {
 
 /// The language in use, with the fallback pack if there was one.
 fn language_line(shared: &Arc<Shared>) -> String {
-    let code = lock(&shared.settings).language.clone();
+    let code = lock(&shared.settings).global.language.clone();
     let lg = lock(&shared.lang);
     match lg.fallback_from.as_deref() {
         Some(from) => format!("{code} (fallback: {from})"),
@@ -354,23 +410,35 @@ fn profile_line(shared: &Arc<Shared>) -> String {
         }
     };
     let rect =
-        |r: &crate::settings::Rect| format!("{},{} {}x{}", r.x1, r.y1, r.width(), r.height());
+        |r: &crate::core::geometry::Rect| format!("{},{} {}x{}", r.x1, r.y1, r.width(), r.height());
+    let regions = shared.regions();
+    let (tolerance, enabled) = match st.active() {
+        Some(p) => (p.colors.tolerance, p.colors.enabled),
+        None => (
+            10,
+            crate::settings::model::EnabledColors {
+                blue: true,
+                pink: true,
+                green: true,
+            },
+        ),
+    };
     format!(
         "{}: {} · {}: {} · {}: {} · {}: {} · {}: {} · {}: {} · {}: {}",
         lg.get("color_tolerance"),
-        st.variation,
+        tolerance,
         lg.get("enable_blue"),
-        on(st.enable_blue),
+        on(enabled.blue),
         lg.get("enable_pink"),
-        on(st.enable_pink),
+        on(enabled.pink),
         lg.get("enable_green"),
-        on(st.enable_green),
+        on(enabled.green),
         lg.get("left_button"),
-        rect(&st.left),
+        rect(&regions.left),
         lg.get("right_button"),
-        rect(&st.right),
+        rect(&regions.right),
         lg.get("rapid_hit"),
-        rect(&st.rapid),
+        rect(&regions.rapid),
     )
 }
 
@@ -406,11 +474,13 @@ fn hotkey_status_text(s: &Shared) -> String {
     }
     let mut parts = Vec::new();
     for i in infos.iter() {
-        let mark = lg.get(if i.ok {
-            "hotkey_state_ok"
+        let mark = if !i.enabled {
+            lg.get("hotkey_state_disabled")
+        } else if i.ok {
+            lg.get("hotkey_state_ok")
         } else {
-            "hotkey_state_fail"
-        });
+            lg.get("hotkey_state_fail")
+        };
         match &i.error {
             Some(e) => parts.push(format!("{} {} ({})", i.key, mark, e)),
             None => parts.push(format!("{} {}", i.key, mark)),
@@ -474,11 +544,17 @@ pub fn apply_texts(ui: &App, s: &Shared) {
     ui.set_btn_exit(t("btn_exit"));
     ui.set_diag_title(t("diagnostics_title"));
     ui.set_btn_copy_diagnostics(t("btn_copy_diagnostics"));
+    ui.set_hotkey_title(t("hotkey_title"));
+    ui.set_hotkey_overlay_label(t("hotkey_toggle_overlay"));
+    ui.set_hotkey_automation_label(t("hotkey_toggle_automation"));
+    ui.set_hotkey_restore_label(t("hotkey_restore_defaults"));
+    ui.set_hotkey_exit_label(t("hotkey_exit"));
+    ui.set_admin_restart_label(t("admin_restart"));
     ui.set_footer(format!("{} {}", lg.get("version"), lg.get("author")).into());
     drop(lg);
 
     let langs = lang::list(&s.lang_dir);
-    let current = lock(&s.settings).language.clone();
+    let current = lock(&s.settings).global.language.clone();
     let names: Vec<slint::SharedString> = langs.iter().map(|l| l.1.clone().into()).collect();
     ui.set_languages(ModelRc::new(VecModel::from(names)));
     ui.set_lang_index(
@@ -488,7 +564,6 @@ pub fn apply_texts(ui: &App, s: &Shared) {
             .map(|i| i as i32)
             .unwrap_or(0),
     );
-    ui.set_tolerance(lock(&s.settings).variation);
 }
 
 /// Push runtime state (status, hits, toast) into the window.
@@ -496,14 +571,51 @@ pub fn sync(ui: &App, s: &Shared) {
     ui.set_running(s.running.load(std::sync::atomic::Ordering::Acquire));
     let hits = s.hits.load(std::sync::atomic::Ordering::Relaxed);
     ui.set_subheading(format!("DXGI · Rust · {} {}", lock(&s.lang).get("hits"), hits).into());
-    ui.set_tolerance(lock(&s.settings).variation);
-    {
-        let st = lock(&s.settings);
-        ui.set_enable_blue(st.enable_blue);
-        ui.set_enable_pink(st.enable_pink);
-        ui.set_enable_green(st.enable_green);
+    let settings = lock(&s.settings).clone();
+    let (tolerance, enabled) = match settings.active() {
+        Some(p) => (p.colors.tolerance, p.colors.enabled),
+        None => (
+            10,
+            crate::settings::model::EnabledColors {
+                blue: true,
+                pink: true,
+                green: true,
+            },
+        ),
+    };
+    ui.set_tolerance(tolerance);
+    ui.set_enable_blue(enabled.blue);
+    ui.set_enable_pink(enabled.pink);
+    ui.set_enable_green(enabled.green);
+    for action in HotkeyAction::ALL {
+        let on = settings.hotkey(action).map(|b| b.enabled).unwrap_or(true);
+        match action {
+            HotkeyAction::ToggleOverlay => ui.set_enable_hotkey_overlay(on),
+            HotkeyAction::ToggleAutomation => ui.set_enable_hotkey_automation(on),
+            HotkeyAction::RestoreDefaults => ui.set_enable_hotkey_restore(on),
+            HotkeyAction::Exit => ui.set_enable_hotkey_exit(on),
+        }
     }
     ui.set_toast(lock(&s.toast_text).clone().into());
     ui.set_hotkey_status(hotkey_status_text(s).into());
     ui.set_lang_status(language_status_text(s).into());
+    // The screen of the user, so the regions can be checked against it.
+    let lg = lock(&s.lang);
+    let width = s.display.width.to_string();
+    let height = s.display.height.to_string();
+    let scale = s.display.scale_percent().to_string();
+    ui.set_display_info(
+        lg.format(
+            "display_info",
+            &[
+                ("width", width.as_str()),
+                ("height", height.as_str()),
+                ("scale", scale.as_str()),
+            ],
+        )
+        .into(),
+    );
+    drop(lg);
+    // The elevated restart is only offered when Windows refused a key.
+    ui.set_admin_restart_available(s.needs_admin.load(Ordering::Acquire));
 }

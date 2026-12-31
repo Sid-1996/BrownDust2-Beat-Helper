@@ -5,7 +5,7 @@
 
 use crate::core::color::Color;
 use crate::core::geometry::Rect;
-use crate::core::profile::GameProfile;
+use crate::core::profile::RuntimeProfile;
 use crate::core::types::{ColorKind, Frame, Observation, RegionId};
 
 /// True if any pixel inside `rect` is within `tolerance` of `color` on
@@ -43,7 +43,7 @@ struct LaneColors {
 /// The old code searched the same lane three times (pink, then blue, then
 /// green); one pass with three tests per pixel gives the same answer with
 /// fewer memory reads.
-fn scan_lane(frame: &Frame, rect: Rect, profile: &GameProfile) -> LaneColors {
+fn scan_lane(frame: &Frame, rect: Rect, profile: &RuntimeProfile) -> LaneColors {
     let mut found = LaneColors::default();
     if frame.w == 0 {
         return found;
@@ -78,7 +78,7 @@ fn scan_lane(frame: &Frame, rect: Rect, profile: &GameProfile) -> LaneColors {
 ///
 /// The order of the observations is fixed: rapid black, then pink, blue
 /// and green for the left lane, then the same for the right lane.
-pub fn detect(frame: &Frame, profile: &GameProfile) -> Vec<Observation> {
+pub fn detect(frame: &Frame, profile: &RuntimeProfile) -> Vec<Observation> {
     let left = scan_lane(frame, profile.regions.left, profile);
     let right = scan_lane(frame, profile.regions.right, profile);
     let rapid_black = has_color(
@@ -135,8 +135,8 @@ mod tests {
     }
 
     /// A profile whose regions are the whole picture.
-    fn profile_for(f: &Frame) -> GameProfile {
-        let mut p = GameProfile::default();
+    fn profile_for(f: &Frame) -> RuntimeProfile {
+        let mut p = RuntimeProfile::default();
         p.regions.left = Rect::new(f.ox, f.oy, f.ox + f.w, f.oy + f.h);
         p.regions.right = p.regions.left;
         p.regions.rapid = p.regions.left;
@@ -233,7 +233,7 @@ mod tests {
     #[test]
     fn zero_sized_picture_finds_nothing() {
         let f = Frame::default();
-        let p = GameProfile::default();
+        let p = RuntimeProfile::default();
         let obs = Observations::from_list(&detect(&f, &p));
         assert!(!obs.rapid_black);
         assert!(!obs.left_blue);

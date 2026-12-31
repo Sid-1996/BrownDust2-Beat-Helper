@@ -1,13 +1,13 @@
 //! From a captured desktop to a `core::types::Frame`.
 
-use crate::core::profile::Regions;
+use crate::core::profile::PixelRegions;
 use crate::core::types::Frame;
 
 /// The union of the three detection regions, clipped to the output.
 ///
 /// The old code computed this the same way: the smallest rectangle that
 /// holds all three regions, cut off at the screen borders.
-pub fn bounding_box(regions: &Regions, output: (i32, i32)) -> (i32, i32, i32, i32) {
+pub fn bounding_box(regions: &PixelRegions, output: (i32, i32)) -> (i32, i32, i32, i32) {
     let x1 = regions.left.x1.min(regions.right.x1).min(regions.rapid.x1);
     let y1 = regions.left.y1.min(regions.right.y1).min(regions.rapid.y1);
     let x2 = regions.left.x2.max(regions.right.x2).max(regions.rapid.x2);
@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn bounding_box_holds_all_three_regions() {
-        let regions = Regions {
+        let regions = PixelRegions {
             left: DEFAULT_LEFT,
             right: DEFAULT_RIGHT,
             rapid: DEFAULT_RAPID,
@@ -65,7 +65,7 @@ mod tests {
 
     #[test]
     fn bounding_box_is_clipped_to_the_output() {
-        let regions = Regions {
+        let regions = PixelRegions {
             left: DEFAULT_LEFT,
             right: DEFAULT_RIGHT,
             rapid: DEFAULT_RAPID,

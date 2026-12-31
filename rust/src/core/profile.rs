@@ -31,7 +31,7 @@ pub const DEFAULT_RAPID: Rect = Rect::new(1605, 1065, 1797, 1079);
 
 /// The three detection regions in screen pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Regions {
+pub struct PixelRegions {
     pub left: Rect,
     pub right: Rect,
     pub rapid: Rect,
@@ -84,8 +84,8 @@ pub struct EnabledColors {
 
 /// Everything the decision layer needs to know about the game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GameProfile {
-    pub regions: Regions,
+pub struct RuntimeProfile {
+    pub regions: PixelRegions,
     pub colors: Palette,
     pub keys: KeyMap,
     pub timings: Timings,
@@ -94,11 +94,11 @@ pub struct GameProfile {
     pub tolerance: i32,
 }
 
-impl Default for GameProfile {
+impl Default for RuntimeProfile {
     /// The values the tool has always used.
     fn default() -> Self {
-        GameProfile {
-            regions: Regions {
+        RuntimeProfile {
+            regions: PixelRegions {
                 left: DEFAULT_LEFT,
                 right: DEFAULT_RIGHT,
                 rapid: DEFAULT_RAPID,
@@ -134,7 +134,7 @@ impl Default for GameProfile {
     }
 }
 
-impl GameProfile {
+impl RuntimeProfile {
     /// The keys this profile may hold, in release order.
     pub fn canonical_keys(&self) -> [u16; 4] {
         [
@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn defaults_match_the_legacy_constants() {
-        let p = GameProfile::default();
+        let p = RuntimeProfile::default();
         assert_eq!(p.regions.left, DEFAULT_LEFT);
         assert_eq!(p.regions.right, DEFAULT_RIGHT);
         assert_eq!(p.regions.rapid, DEFAULT_RAPID);
@@ -171,7 +171,7 @@ mod tests {
 
     #[test]
     fn default_keys_are_the_legacy_virtual_keys() {
-        let p = GameProfile::default();
+        let p = RuntimeProfile::default();
         assert_eq!(p.keys.left_tap, 0x5A, "Z");
         assert_eq!(p.keys.left_alt, 0x58, "X");
         assert_eq!(p.keys.right_tap, 0xBF, "/");

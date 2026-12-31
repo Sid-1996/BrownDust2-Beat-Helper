@@ -17,7 +17,7 @@ use crate::core::decision::{Decision, Event};
 use crate::core::detect::detect;
 use crate::core::fixture::{self, FixtureHeader};
 use crate::core::geometry::Rect;
-use crate::core::profile::{GameProfile, Regions};
+use crate::core::profile::{PixelRegions, RuntimeProfile};
 use crate::core::types::{Action, Frame};
 
 /// The frames the recording is made of.
@@ -36,8 +36,8 @@ const MAX_GRABS: usize = 4000;
 const CANVAS: (i32, i32, i32, i32) = (10, 8, 2, 2);
 
 /// The regions of the recording.
-fn fixture_regions() -> Regions {
-    Regions {
+fn fixture_regions() -> PixelRegions {
+    PixelRegions {
         left: Rect::new(2, 2, 6, 6),
         right: Rect::new(8, 2, 12, 6),
         rapid: Rect::new(2, 8, 6, 10),
@@ -45,10 +45,11 @@ fn fixture_regions() -> Regions {
 }
 
 /// The profile the recording was made with.
-fn fixture_profile() -> GameProfile {
-    let mut p = GameProfile::default();
-    p.regions = fixture_regions();
-    p
+fn fixture_profile() -> RuntimeProfile {
+    RuntimeProfile {
+        regions: fixture_regions(),
+        ..RuntimeProfile::default()
+    }
 }
 
 /// The scene: one list of painted pixels per frame.
@@ -158,7 +159,7 @@ impl Replay {
 // ---------------------------------------------------------------------------
 
 /// Run the new core over the recording and collect its actions.
-fn core_run(frames: Vec<Frame>, profile: &GameProfile, clock: &mut u64) -> Vec<Action> {
+fn core_run(frames: Vec<Frame>, profile: &RuntimeProfile, clock: &mut u64) -> Vec<Action> {
     let mut source = Replay::new(frames);
     let mut decision = Decision::new();
     let mut actions = Vec::new();
@@ -221,7 +222,7 @@ fn has(frame: &Frame, rect: Rect, color: Color, var: i32) -> bool {
 
 impl Reference {
     /// The old `release_held`.
-    fn release_held(&mut self, profile: &GameProfile, actions: &mut Vec<Action>) {
+    fn release_held(&mut self, profile: &RuntimeProfile, actions: &mut Vec<Action>) {
         self.green_absent_since = None;
         if self.held.take().is_some() {
             actions.push(Action::KeyUp(profile.keys.left_tap));
@@ -230,7 +231,7 @@ impl Reference {
     }
 
     /// The old `release_held_if`.
-    fn release_held_if(&mut self, vk: u16, profile: &GameProfile, actions: &mut Vec<Action>) {
+    fn release_held_if(&mut self, vk: u16, profile: &RuntimeProfile, actions: &mut Vec<Action>) {
         if self.held == Some(vk) {
             self.release_held(profile, actions);
         }
@@ -240,7 +241,7 @@ impl Reference {
     fn maybe_release_after_grace(
         &mut self,
         frame_seen: bool,
-        profile: &GameProfile,
+        profile: &RuntimeProfile,
         now_us: u64,
         actions: &mut Vec<Action>,
     ) {
@@ -268,7 +269,7 @@ impl Reference {
         &mut self,
         key: u16,
         alt: u16,
-        profile: &GameProfile,
+        profile: &RuntimeProfile,
         clock: &mut u64,
         actions: &mut Vec<Action>,
     ) {
@@ -291,7 +292,7 @@ impl Reference {
     fn rapid(
         &mut self,
         source: &mut Replay,
-        profile: &GameProfile,
+        profile: &RuntimeProfile,
         clock: &mut u64,
         actions: &mut Vec<Action>,
     ) {
@@ -340,7 +341,7 @@ impl Reference {
 /// Run the old logic over the recording and collect its actions.
 ///
 /// This is the body of the old `Detector::run`, statement by statement.
-fn reference_run(frames: Vec<Frame>, profile: &GameProfile, clock: &mut u64) -> Vec<Action> {
+fn reference_run(frames: Vec<Frame>, profile: &RuntimeProfile, clock: &mut u64) -> Vec<Action> {
     let mut source = Replay::new(frames);
     let mut r = Reference {
         frame: None,
@@ -516,9 +517,9 @@ fn the_fixture_matches_the_scene() {
     let (header, frames) = load_fixture();
     assert_eq!(header.regions, fixture_regions());
     assert_eq!(header.tolerance, 10);
-    assert_eq!(header.enabled.blue, true);
-    assert_eq!(header.enabled.pink, true);
-    assert_eq!(header.enabled.green, true);
+    assert!(header.enabled.blue);
+    assert!(header.enabled.pink);
+    assert!(header.enabled.green);
     assert_eq!(frames.len(), scene().len());
     assert_eq!(frames[0].w, CANVAS.0);
     assert_eq!(frames[0].h, CANVAS.1);

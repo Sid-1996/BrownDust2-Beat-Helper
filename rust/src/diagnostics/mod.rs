@@ -49,13 +49,26 @@ pub struct Diagnostics {
 impl Diagnostics {
     /// A diagnostics layer with an empty history.
     pub fn new() -> Diagnostics {
+        Diagnostics::with_log_dir(log::log_dir().as_deref(), true)
+    }
+
+    /// A diagnostics layer whose file log goes into the given directory.
+    ///
+    /// The directory comes from the settings: `None` (or a switch that is
+    /// off) keeps the events in memory only.
+    pub fn with_log_dir(dir: Option<&std::path::Path>, enabled: bool) -> Diagnostics {
         Diagnostics {
             ring: Mutex::new(ring::Ring::new(RING_CAPACITY)),
             // The tests keep their writes out of the log of the user.
             log: Mutex::new(if cfg!(test) {
                 None
+            } else if enabled {
+                match dir {
+                    Some(d) => log::FileLog::open_in(d, crate::engine::events::now_ms()),
+                    None => log::FileLog::open(crate::engine::events::now_ms()),
+                }
             } else {
-                log::FileLog::open(crate::engine::events::now_ms())
+                None
             }),
             subscribers: Mutex::new(Vec::new()),
             health: Mutex::new(Health::default()),

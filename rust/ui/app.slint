@@ -104,6 +104,13 @@ export component App inherits Window {
     in property <string> diag-title;
     in property <string> diag-health;
     in property <string> diag-events;
+    in property <string> display-info;
+    in property <string> hotkey-title;
+    in property <string> hotkey-overlay-label;
+    in property <string> hotkey-automation-label;
+    in property <string> hotkey-restore-label;
+    in property <string> hotkey-exit-label;
+    in property <string> admin-restart-label;
 
     // --- state ---
     in property <bool> running: false;
@@ -111,6 +118,11 @@ export component App inherits Window {
     in-out property <bool> enable-blue: true;
     in-out property <bool> enable-pink: true;
     in-out property <bool> enable-green: true;
+    in-out property <bool> enable-hotkey-overlay: true;
+    in-out property <bool> enable-hotkey-automation: true;
+    in-out property <bool> enable-hotkey-restore: true;
+    in-out property <bool> enable-hotkey-exit: true;
+    in property <bool> admin-restart-available: false;
     in property <string> toast;
 
     callback toggle-automation();
@@ -121,6 +133,8 @@ export component App inherits Window {
     callback tolerance-changed(int);
     callback detect-changed(string, bool);
     callback copy-diagnostics();
+    callback hotkey-toggled(string, bool);
+    callback restart-as-admin();
 
     VerticalLayout {
         padding: 16px;
@@ -228,6 +242,7 @@ export component App inherits Window {
                 Card {
                     vertical-stretch: 0;
                     title: root.sys-title;
+                    InfoLine { text: root.display-info; }
                     InfoLine { text: root.sys-res; }
                     InfoLine { text: root.sys-diff; }
                     InfoLine { text: root.sys-perm; tint: #1f9d55; }
@@ -315,6 +330,54 @@ export component App inherits Window {
                             text: root.btn-copy-diagnostics;
                             clicked => { root.copy-diagnostics(); }
                         }
+                        Button {
+                            text: root.admin-restart-label;
+                            enabled: root.admin-restart-available;
+                            clicked => { root.restart-as-admin(); }
+                        }
+                    }
+                }
+
+                // --- global hotkeys: every action can be switched off ---
+                Card {
+                    vertical-stretch: 0;
+                    title: root.hotkey-title;
+                    HorizontalBox {
+                        height: 30px;
+                        CheckBox {
+                            text: root.hotkey-overlay-label;
+                            checked: root.enable-hotkey-overlay;
+                            toggled => { root.hotkey-toggled("toggle_overlay", self.checked); }
+                        }
+                    }
+                    HorizontalBox {
+                        height: 30px;
+                        CheckBox {
+                            text: root.hotkey-automation-label;
+                            checked: root.enable-hotkey-automation;
+                            toggled => { root.hotkey-toggled("toggle_automation", self.checked); }
+                        }
+                    }
+                    HorizontalBox {
+                        height: 30px;
+                        CheckBox {
+                            text: root.hotkey-restore-label;
+                            checked: root.enable-hotkey-restore;
+                            toggled => { root.hotkey-toggled("restore_defaults", self.checked); }
+                        }
+                    }
+                    HorizontalBox {
+                        height: 30px;
+                        CheckBox {
+                            text: root.hotkey-exit-label;
+                            checked: root.enable-hotkey-exit;
+                            toggled => { root.hotkey-toggled("exit", self.checked); }
+                        }
+                    }
+                    Text {
+                        text: root.hotkey-status;
+                        color: #7b8794;
+                        font-size: 11px;
                     }
                 }
 

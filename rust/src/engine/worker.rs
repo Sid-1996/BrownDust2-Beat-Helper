@@ -14,7 +14,7 @@ use crate::capture::fixture::{FixtureSource, Recorder};
 use crate::capture::FrameSource;
 use crate::core::decision::{Decision, Event};
 use crate::core::detect::detect;
-use crate::core::profile::{GameProfile, Regions};
+use crate::core::profile::{PixelRegions, RuntimeProfile};
 use crate::core::types::{Action, Frame};
 use crate::engine::events::{Event as EngineEvent, EventKind};
 use crate::error::{AppError, InjectError};
@@ -52,7 +52,7 @@ enum Source {
 impl Source {
     /// The settings the frames belong to. A recording knows its own
     /// settings; the live desktop uses the ones of the user.
-    fn effective_profile(&self, live: GameProfile) -> GameProfile {
+    fn effective_profile(&self, live: RuntimeProfile) -> RuntimeProfile {
         match self {
             Source::Live(_) => live,
             Source::Replay(s) => *s.profile(),
@@ -72,7 +72,11 @@ impl Source {
 }
 
 impl FrameSource for Source {
-    fn grab(&mut self, regions: &Regions, timeout_ms: u32) -> Result<Option<&Frame>, CaptureError> {
+    fn grab(
+        &mut self,
+        regions: &PixelRegions,
+        timeout_ms: u32,
+    ) -> Result<Option<&Frame>, CaptureError> {
         match self {
             Source::Live(s) => s.grab(regions, timeout_ms),
             Source::Replay(s) => s.grab(regions, timeout_ms),
@@ -261,7 +265,10 @@ impl Executor<'_> {
             self.shared
                 .publish(EngineEvent::new(EventKind::InjectFailed, key));
             // The typed error carries the advice: an elevated game needs
-            // the tool to run as administrator.
+            // the tool to run as administrator. The interface offers the
+            // restart with administrator rights (the user has to press
+            // the button; the tool never elevates itself).
+            self.shared.needs_admin.store(true, Ordering::Release);
             let error = AppError::Inject(InjectError::Blocked);
             self.shared.report_error(&error);
         }

@@ -1,42 +1,49 @@
-//! Settings file compatible with the AHK version's `Brown_Dust2_Settings.ini`
-//! (`[LeftButton]`, `[RightButton]`, `[RapidHit]` sections + `[Settings]`).
-//! The Rust build reads and writes the same file so users can swap binaries.
+//! The settings file of the old AHK build.
 //!
-//! Saving patches the file in place: comments, unknown keys, blank lines,
-//! the original line endings and the original encoding (UTF-8, UTF-8 with
-//! BOM or UTF-16LE) survive, only the values of the keys this build knows
+//! `Brown_Dust2_Settings.ini` (`[LeftButton]`, `[RightButton]`,
+//! `[RapidHit]` sections + `[Settings]`) is imported **once**: when the
+//! TOML file does not exist yet, the values of this file become the
+//! initial values of the new settings. The importer never writes this
+//! file, so the old settings survive the import untouched.
+//!
+//! Afterwards the file is kept in sync as a compatibility mirror, so a
+//! user who still runs the AHK build can swap the binaries. Writing it
+//! patches the file in place: comments, unknown keys, blank lines, the
+//! original line endings and the original encoding (UTF-8, UTF-8 with BOM
+//! or UTF-16LE) survive, only the values of the keys this build knows
 //! about are replaced.
 
-use crate::core::profile::{EnabledColors, GameProfile, Regions};
-use std::path::{Path, PathBuf};
+use crate::core::geometry::Rect;
+use crate::display::Display;
+use crate::settings::model::{EnabledColors, LegacyImport, NormRect, Settings, DEFAULT_PROFILE_ID};
 
-/// The detection rectangle of the settings file. The geometry lives in the
-/// core, so both layers speak the same type.
-pub use crate::core::geometry::Rect;
-
-/// Default detection regions for 1920x1080 (same as `defaultCoords` in the AHK script).
-pub use crate::core::profile::{DEFAULT_LEFT, DEFAULT_RAPID, DEFAULT_RIGHT};
-
-#[derive(Clone, Debug)]
-pub struct Settings {
+/// The values of the legacy settings file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LegacySettings {
+    /// The region of the left lane.
     pub left: Rect,
+    /// The region of the right lane.
     pub right: Rect,
+    /// The region of the rapid-hit row.
     pub rapid: Rect,
+    /// The per-channel tolerance of the colour comparison.
     pub variation: i32,
+    /// The language pack in use.
     pub language: String,
-    /// Per-colour detection switches (Rust-only keys; the AHK build ignores
-    /// unknown ini keys). Missing keys default to enabled.
+    /// Whether the blue tap note is looked for.
     pub enable_blue: bool,
+    /// Whether the pink long-press note is looked for.
     pub enable_pink: bool,
+    /// Whether the green hold note is looked for.
     pub enable_green: bool,
 }
 
-impl Default for Settings {
+impl Default for LegacySettings {
     fn default() -> Self {
-        Settings {
-            left: DEFAULT_LEFT,
-            right: DEFAULT_RIGHT,
-            rapid: DEFAULT_RAPID,
+        LegacySettings {
+            left: crate::core::profile::DEFAULT_LEFT,
+            right: crate::core::profile::DEFAULT_RIGHT,
+            rapid: crate::core::profile::DEFAULT_RAPID,
             variation: 10,
             language: "zh-TW".into(),
             enable_blue: true,
@@ -46,36 +53,12 @@ impl Default for Settings {
     }
 }
 
-/// The settings as the game profile the core works with.
-///
-/// Only the values the settings file holds are taken over; colours, keys
-/// and timings stay at the values the tool has always used. Moving them
-/// into a profile file is Phase 3 work.
-impl From<&Settings> for GameProfile {
-    fn from(s: &Settings) -> Self {
-        GameProfile {
-            regions: Regions {
-                left: s.left,
-                right: s.right,
-                rapid: s.rapid,
-            },
-            tolerance: s.variation,
-            enabled: EnabledColors {
-                blue: s.enable_blue,
-                pink: s.enable_pink,
-                green: s.enable_green,
-            },
-            ..GameProfile::default()
-        }
-    }
-}
-
-impl Settings {
+impl LegacySettings {
     /// Load from `path`, starting from defaults. A missing file yields the
-    /// defaults; unknown or malformed entries are skipped (like AHK's IniRead
-    /// with a default value).
-    pub fn load(path: &Path) -> Settings {
-        let mut s = Settings::default();
+    /// defaults; unknown or malformed entries are skipped (like AHK's
+    /// IniRead with a default value).
+    pub fn load(path: &std::path::Path) -> LegacySettings {
+        let mut s = LegacySettings::default();
         let Ok(text) = read_text(path) else { return s };
         let mut section = String::new();
         for raw in text.lines() {
@@ -129,7 +112,7 @@ impl Settings {
     /// values of the known keys are replaced; keys that do not exist yet are
     /// appended to their section. A file that does not exist yet is created
     /// with the same layout the AHK build used (CRLF, UTF-8 without BOM).
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         let existing = std::fs::read(path).ok();
         let (text, encoding) = match existing {
             Some(bytes) => decode_bytes(&bytes),
@@ -154,6 +137,106 @@ impl Settings {
         doc.set_value("Settings", "EnablePink", bool_key(self.enable_pink));
         doc.set_value("Settings", "EnableGreen", bool_key(self.enable_green));
         std::fs::write(path, encode_bytes(&doc.to_text(), encoding))
+    }
+}
+
+/// The values of the legacy file, in the settings of the tool.
+///
+/// The pixels of the legacy file become fractions of the screen. The
+/// resolution the pixels were measured on decides the fractions:
+///
+/// * The AHK build only ever wrote 1920x1080, so a file whose regions fit
+///   into 1920x1080 is read as a file of that resolution.
+/// * A file of a newer build holds the pixels of the screen of the user.
+///   Such a file does not fit into 1920x1080 (unless the screen is that
+///   small), so it is read as a file of the resolution in front of the user.
+///
+/// Either way the regions land on the same place of the screen, whatever
+/// the resolution is.
+pub fn import(legacy: &LegacySettings, display: &Display) -> (Settings, Vec<String>) {
+    let (rw, rh) = recording_resolution(legacy, display);
+    let mut settings = Settings::default();
+    let mut items = Vec::new();
+
+    if let Some(profile) = settings.profiles.get_mut(DEFAULT_PROFILE_ID) {
+        profile.regions.left = NormRect::from_pixels(legacy.left, rw, rh);
+        profile.regions.right = NormRect::from_pixels(legacy.right, rw, rh);
+        profile.regions.rapid = NormRect::from_pixels(legacy.rapid, rw, rh);
+        profile.colors.tolerance = legacy.variation.clamp(1, 50);
+        profile.colors.enabled = EnabledColors {
+            blue: legacy.enable_blue,
+            pink: legacy.enable_pink,
+            green: legacy.enable_green,
+        };
+        items.push("regions".to_string());
+        items.push("tolerance".to_string());
+        items.push("colors".to_string());
+    }
+    if !legacy.language.trim().is_empty() {
+        settings.global.language = legacy.language.clone();
+        items.push("language".to_string());
+    }
+    settings.legacy_import = Some(LegacyImport {
+        source: "Brown_Dust2_Settings.ini".to_string(),
+        items: items.clone(),
+    });
+    (settings, items)
+}
+
+/// The resolution the pixels of the legacy file were measured on.
+fn recording_resolution(legacy: &LegacySettings, display: &Display) -> (i32, i32) {
+    let fits = |r: &Rect| {
+        r.x2 <= crate::settings::model::BASE_WIDTH
+            && r.y2 <= crate::settings::model::BASE_HEIGHT
+            && r.x1 >= 0
+            && r.y1 >= 0
+    };
+    if fits(&legacy.left) && fits(&legacy.right) && fits(&legacy.rapid) {
+        (
+            crate::settings::model::BASE_WIDTH,
+            crate::settings::model::BASE_HEIGHT,
+        )
+    } else {
+        (display.width.max(1), display.height.max(1))
+    }
+}
+
+/// The legacy file as the compatibility mirror of the settings.
+///
+/// The pixels are the ones of the screen in front of the user, so the old
+/// build finds the regions where they are.
+pub fn mirror(settings: &Settings, display: &Display) -> LegacySettings {
+    let regions = settings
+        .active()
+        .map(|p| p.regions.to_pixels(display.width, display.height))
+        .unwrap_or_else(|| {
+            crate::settings::model::Regions::defaults().to_pixels(display.width, display.height)
+        });
+    let (variation, enabled, language) = match settings.active() {
+        Some(p) => (
+            p.colors.tolerance,
+            p.colors.enabled,
+            settings.global.language.clone(),
+        ),
+        None => (
+            10,
+            EnabledColors {
+                blue: true,
+                pink: true,
+                green: true,
+            },
+            settings.global.language.clone(),
+        ),
+    };
+    LegacySettings {
+        left: regions.left,
+        right: regions.right,
+        rapid: regions.rapid,
+        variation,
+        language,
+        enable_blue: enabled.blue,
+        enable_pink: enabled.pink,
+        enable_green: enabled.green,
     }
 }
 
@@ -396,7 +479,7 @@ fn trailing_ws(s: &str) -> &str {
 }
 
 /// Tolerates a UTF-8 BOM (the AHK-written file has one) and UTF-16 files.
-fn read_text(path: &Path) -> std::io::Result<String> {
+fn read_text(path: &std::path::Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
     Ok(decode_bytes(&bytes).0)
 }
@@ -443,58 +526,28 @@ fn encode_bytes(text: &str, encoding: Encoding) -> Vec<u8> {
     }
 }
 
-/// Pick the settings file and language directory.
-///
-/// The settings file lives next to the executable (the release zip layout),
-/// so neither a dev build nor a release build run from the source tree
-/// rewrites the settings file that is tracked in the repository.
-/// `BD2_SETTINGS_PATH` overrides the location entirely.
-/// The language packs are additionally looked up in the source tree, because
-/// a dev build has no `lang/` next to its executable.
-pub fn locate() -> (PathBuf, PathBuf) {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            dirs.push(dir.to_path_buf());
-            if let Some(p) = dir.parent() {
-                dirs.push(p.to_path_buf());
-            }
-        }
-    }
-    let mut lang_dirs = dirs.clone();
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    lang_dirs.push(manifest.clone());
-    if let Some(root) = manifest.parent() {
-        lang_dirs.push(root.to_path_buf());
-    }
-
-    let ini_name = "Brown_Dust2_Settings.ini";
-    let settings = match std::env::var_os("BD2_SETTINGS_PATH") {
-        Some(p) if !p.is_empty() => PathBuf::from(p),
-        _ => dirs
-            .iter()
-            .map(|d| d.join(ini_name))
-            .find(|p| p.exists())
-            .or_else(|| dirs.first().map(|d| d.join(ini_name)))
-            .unwrap_or_else(|| PathBuf::from(ini_name)),
-    };
-    let lang_dir = lang_dirs
-        .iter()
-        .map(|d| d.join("lang"))
-        .find(|p| p.is_dir())
-        .unwrap_or_else(|| PathBuf::from("lang"));
-    (settings, lang_dir)
-}
+/// A legacy settings file, as it is written by the AHK build.
+#[cfg(test)]
+pub const SAMPLE_INI: &str = "; Brown Dust 2 settings\r\n[LeftButton]\r\nx1=122\r\ny1=733\r\nx2=322\r\ny2=871\r\n[RightButton]\r\nx1=1607\r\ny1=741\r\nx2=1830\r\ny2=881\r\n[RapidHit]\r\nx1=1605\r\ny1=1065\r\nx2=1797\r\ny2=1079\r\n[Settings]\r\nColorVariation=15\r\nLanguage=zh-TW\r\n";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::model::BASE_HEIGHT;
+    use crate::settings::model::BASE_WIDTH;
 
-    /// A scratch file in the temp directory; never the tracked settings file.
-    fn scratch(name: &str) -> PathBuf {
+    fn scratch(name: &str) -> std::path::PathBuf {
         let mut p = std::env::temp_dir();
-        p.push(format!("bd2-settings-test-{}-{}", name, std::process::id()));
+        p.push(format!("bd2-legacy-test-{}-{}", name, std::process::id()));
         p
+    }
+
+    fn display() -> Display {
+        Display {
+            width: 2560,
+            height: 1440,
+            dpi: 144,
+        }
     }
 
     #[test]
@@ -503,7 +556,7 @@ mod tests {
         let original = "; AHK comment\r\nUnknownKey=42\r\n[LeftButton]\r\nx1=1\r\ny1=2\r\nx2=3\r\ny2=4\r\n[Settings]\r\nColorVariation=15\r\nLanguage=zh-TW\r\n";
         std::fs::write(&path, original).unwrap();
 
-        let mut s = Settings::load(&path);
+        let mut s = LegacySettings::load(&path);
         s.left = Rect::new(10, 20, 30, 40);
         s.variation = 22;
         s.save(&path).unwrap();
@@ -540,7 +593,7 @@ mod tests {
         }
         std::fs::write(&path, &bytes).unwrap();
 
-        let mut s = Settings::load(&path);
+        let mut s = LegacySettings::load(&path);
         s.variation = 33;
         s.save(&path).unwrap();
 
@@ -567,7 +620,7 @@ mod tests {
         let path = scratch("missing");
         std::fs::write(&path, "[Settings]\r\nColorVariation=15\r\n").unwrap();
 
-        let mut s = Settings::load(&path);
+        let mut s = LegacySettings::load(&path);
         s.enable_blue = false;
         s.save(&path).unwrap();
 
@@ -590,7 +643,7 @@ mod tests {
         let path = scratch("new");
         let _ = std::fs::remove_file(&path);
 
-        let s = Settings {
+        let s = LegacySettings {
             left: Rect::new(1, 2, 3, 4),
             right: Rect::new(5, 6, 7, 8),
             rapid: Rect::new(9, 10, 11, 12),
@@ -601,7 +654,7 @@ mod tests {
         };
         s.save(&path).unwrap();
 
-        let back = Settings::load(&path);
+        let back = LegacySettings::load(&path);
         assert_eq!(back.left, Rect::new(1, 2, 3, 4));
         assert_eq!(back.right, Rect::new(5, 6, 7, 8));
         assert_eq!(back.rapid, Rect::new(9, 10, 11, 12));
@@ -619,7 +672,7 @@ mod tests {
         bytes.extend_from_slice(b"[Settings]\r\nColorVariation=15\r\n");
         std::fs::write(&path, &bytes).unwrap();
 
-        let mut s = Settings::load(&path);
+        let mut s = LegacySettings::load(&path);
         s.variation = 44;
         s.save(&path).unwrap();
 
@@ -631,5 +684,87 @@ mod tests {
             "value not written: {out:?}"
         );
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn the_import_takes_the_values_of_the_legacy_file_over() {
+        let path = scratch("import");
+        std::fs::write(&path, SAMPLE_INI).unwrap();
+
+        let legacy = LegacySettings::load(&path);
+        let (settings, items) = import(&legacy, &display());
+        let profile = settings.active().unwrap();
+        assert_eq!(profile.colors.tolerance, 15);
+        assert_eq!(settings.global.language, "zh-TW");
+        assert!(items.contains(&"regions".to_string()));
+        assert!(items.contains(&"language".to_string()));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn the_imported_pixels_become_fractions_of_the_screen() {
+        let path = scratch("fractions");
+        std::fs::write(&path, SAMPLE_INI).unwrap();
+
+        let legacy = LegacySettings::load(&path);
+        let (settings, _) = import(&legacy, &display());
+        let regions = settings.active().unwrap().regions;
+
+        // The file of the AHK build holds the pixels of 1920x1080.
+        assert!((regions.left.x1 - 122.0 / 1920.0).abs() < 1e-6);
+        assert!((regions.left.y1 - 733.0 / 1080.0).abs() < 1e-6);
+        assert!((regions.rapid.y2 - 1079.0 / 1080.0).abs() < 1e-6);
+
+        // On another resolution the region keeps its place on the screen.
+        let at_1440p = regions.left.to_pixels(2560, 1440);
+        assert_eq!(at_1440p.x1, 163);
+        assert_eq!(at_1440p.y1, 977);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_file_of_a_bigger_screen_is_read_as_a_file_of_that_screen() {
+        let legacy = LegacySettings {
+            left: Rect::new(163, 977, 429, 1161),
+            right: Rect::new(2142, 988, 2440, 1174),
+            rapid: Rect::new(2140, 1420, 2396, 1438),
+            ..Default::default()
+        };
+        let (settings, _) = import(&legacy, &display());
+        let regions = settings.active().unwrap().regions;
+        assert!((regions.left.x1 - 163.0 / 2560.0).abs() < 1e-6);
+        let back = regions.left.to_pixels(2560, 1440);
+        assert_eq!(back.x1, 163);
+        assert_eq!(back.y1, 977);
+    }
+
+    #[test]
+    fn the_import_does_not_write_the_legacy_file() {
+        let path = scratch("untouched");
+        let original = SAMPLE_INI.as_bytes();
+        std::fs::write(&path, original).unwrap();
+
+        let legacy = LegacySettings::load(&path);
+        let _ = import(&legacy, &display());
+
+        let after = std::fs::read(&path).unwrap();
+        assert_eq!(after, original, "the legacy file must not be touched");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn the_mirror_holds_the_pixels_of_the_screen_in_front_of_the_user() {
+        let mut settings = Settings::default();
+        settings.active_mut().unwrap().colors.tolerance = 21;
+        let legacy = mirror(&settings, &display());
+        assert_eq!(legacy.left.x1, 163);
+        assert_eq!(legacy.variation, 21);
+        assert_eq!(legacy.language, "zh-TW");
+    }
+
+    #[test]
+    fn the_reference_resolution_is_the_one_of_the_ahk_build() {
+        assert_eq!(BASE_WIDTH, 1920);
+        assert_eq!(BASE_HEIGHT, 1080);
     }
 }

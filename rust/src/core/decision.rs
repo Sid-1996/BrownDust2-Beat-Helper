@@ -10,7 +10,7 @@
 //!   3. blue in L/R           -> single tap (Z, or /)
 //!   4. green in L/R          -> hold (Z, or / held while green is visible)
 
-use crate::core::profile::GameProfile;
+use crate::core::profile::RuntimeProfile;
 use crate::core::types::{Action, Observation, Observations};
 
 /// What the capture layer reports to the decision layer.
@@ -77,7 +77,7 @@ impl Decision {
     /// While sensing the tool waits for a real change on screen; during the
     /// rapid sequence it polls without waiting, exactly like the old
     /// `refresh(0)` inside the rapid loop.
-    pub fn frame_timeout_ms(&self, profile: &GameProfile) -> u32 {
+    pub fn frame_timeout_ms(&self, profile: &RuntimeProfile) -> u32 {
         match self.phase {
             Phase::Sensing => profile.timings.frame_timeout_ms,
             Phase::RapidWait { .. } => profile.timings.rapid_frame_timeout_ms,
@@ -97,7 +97,7 @@ impl Decision {
     ///
     /// `now_us` is a monotonic timestamp in microseconds; the green grace
     /// period is measured against it.
-    pub fn step(&mut self, event: Event, profile: &GameProfile, now_us: u64) -> Vec<Action> {
+    pub fn step(&mut self, event: Event, profile: &RuntimeProfile, now_us: u64) -> Vec<Action> {
         match self.phase {
             Phase::Sensing => self.step_sensing(event, profile, now_us),
             Phase::RapidCheck { down, iteration } => {
@@ -116,7 +116,7 @@ impl Decision {
     }
 
     /// One frame of the normal sensing loop.
-    fn step_sensing(&mut self, event: Event, profile: &GameProfile, now_us: u64) -> Vec<Action> {
+    fn step_sensing(&mut self, event: Event, profile: &RuntimeProfile, now_us: u64) -> Vec<Action> {
         let observations = match event {
             Event::Timeout => {
                 // No new frame: the last one stands. A running grace period
@@ -209,7 +209,7 @@ impl Decision {
     }
 
     /// One round of the rapid sequence.
-    fn step_rapid(&mut self, down: bool, iteration: u32, profile: &GameProfile) -> Vec<Action> {
+    fn step_rapid(&mut self, down: bool, iteration: u32, profile: &RuntimeProfile) -> Vec<Action> {
         let keys = profile.keys;
         let mut out = Vec::new();
         if !self.last.rapid_black || iteration >= profile.timings.rapid_max {
@@ -249,7 +249,7 @@ impl Decision {
     }
 
     /// Release the held key, if any.
-    fn release_held(&mut self, profile: &GameProfile) -> Vec<Action> {
+    fn release_held(&mut self, profile: &RuntimeProfile) -> Vec<Action> {
         self.green_absent_since = None;
         match self.held.take() {
             Some(_) => vec![
@@ -262,7 +262,7 @@ impl Decision {
 
     /// Release the held key only if it is this side's key. A higher-priority
     /// note on the opposite side must not break a green hold in progress.
-    fn release_held_if(&mut self, vk: u16, profile: &GameProfile) -> Vec<Action> {
+    fn release_held_if(&mut self, vk: u16, profile: &RuntimeProfile) -> Vec<Action> {
         if self.held == Some(vk) {
             self.release_held(profile)
         } else {
@@ -279,7 +279,7 @@ impl Decision {
     fn maybe_release_after_grace(
         &mut self,
         frame_seen: bool,
-        profile: &GameProfile,
+        profile: &RuntimeProfile,
         now_us: u64,
     ) -> Vec<Action> {
         if self.held.is_none() {
@@ -309,7 +309,7 @@ impl Decision {
 /// `CheckRunning` marks the place where the old code asked whether
 /// automation is still switched on; when it is not, the engine releases
 /// every key and skips the rest of the batch.
-fn long_press(key: u16, alt: u16, profile: &GameProfile) -> Vec<Action> {
+fn long_press(key: u16, alt: u16, profile: &RuntimeProfile) -> Vec<Action> {
     vec![
         Action::KeyUp(key),
         Action::KeyUp(alt),
@@ -329,8 +329,8 @@ mod tests {
     use super::*;
     use crate::core::types::{ColorKind, RegionId};
 
-    fn profile() -> GameProfile {
-        GameProfile::default()
+    fn profile() -> RuntimeProfile {
+        RuntimeProfile::default()
     }
 
     fn obs(
@@ -363,7 +363,12 @@ mod tests {
     }
 
     /// Feed one frame and return the actions.
-    fn frame_step(d: &mut Decision, p: &GameProfile, o: Vec<Observation>, now: u64) -> Vec<Action> {
+    fn frame_step(
+        d: &mut Decision,
+        p: &RuntimeProfile,
+        o: Vec<Observation>,
+        now: u64,
+    ) -> Vec<Action> {
         d.step(Event::Frame(o), p, now)
     }
 

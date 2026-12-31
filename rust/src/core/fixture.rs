@@ -5,7 +5,7 @@
 //! I/O.
 
 use crate::core::geometry::Rect;
-use crate::core::profile::{EnabledColors, GameProfile, Regions};
+use crate::core::profile::{EnabledColors, PixelRegions, RuntimeProfile};
 use crate::core::types::Frame;
 
 /// The first line of every fixture.
@@ -14,14 +14,14 @@ pub const MAGIC: &str = "BD2FIX1";
 /// The settings a fixture was recorded with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FixtureHeader {
-    pub regions: Regions,
+    pub regions: PixelRegions,
     pub tolerance: i32,
     pub enabled: EnabledColors,
 }
 
 impl FixtureHeader {
     /// The header of a profile.
-    pub fn from_profile(profile: &GameProfile) -> FixtureHeader {
+    pub fn from_profile(profile: &RuntimeProfile) -> FixtureHeader {
         FixtureHeader {
             regions: profile.regions,
             tolerance: profile.tolerance,
@@ -30,12 +30,12 @@ impl FixtureHeader {
     }
 
     /// The profile the header describes.
-    pub fn to_profile(self) -> GameProfile {
-        GameProfile {
+    pub fn to_profile(self) -> RuntimeProfile {
+        RuntimeProfile {
             regions: self.regions,
             tolerance: self.tolerance,
             enabled: self.enabled,
-            ..GameProfile::default()
+            ..RuntimeProfile::default()
         }
     }
 
@@ -74,7 +74,7 @@ impl FixtureHeader {
             v.push(it.next()?.parse::<i32>().ok()?);
         }
         Some(FixtureHeader {
-            regions: Regions {
+            regions: PixelRegions {
                 left: Rect::new(v[0], v[1], v[2], v[3]),
                 right: Rect::new(v[4], v[5], v[6], v[7]),
                 rapid: Rect::new(v[8], v[9], v[10], v[11]),
@@ -174,9 +174,13 @@ mod tests {
 
     #[test]
     fn the_header_survives_a_round_trip() {
-        let mut profile = GameProfile::default();
-        profile.tolerance = 17;
-        profile.enabled.pink = false;
+        let mut enabled = RuntimeProfile::default().enabled;
+        enabled.pink = false;
+        let profile = RuntimeProfile {
+            tolerance: 17,
+            enabled,
+            ..RuntimeProfile::default()
+        };
         let header = FixtureHeader::from_profile(&profile);
         let parsed = FixtureHeader::from_line(&header.to_line()).unwrap();
         assert_eq!(parsed, header);
@@ -186,7 +190,7 @@ mod tests {
 
     #[test]
     fn a_fixture_survives_a_round_trip() {
-        let header = FixtureHeader::from_profile(&GameProfile::default());
+        let header = FixtureHeader::from_profile(&RuntimeProfile::default());
         let mut bytes = format!("{}\n{}\n", MAGIC, header.to_line()).into_bytes();
         bytes.extend_from_slice(&encode_frame(&Frame {
             buf: vec![9; 12],
