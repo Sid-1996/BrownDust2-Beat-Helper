@@ -73,3 +73,11 @@ python C:\Users\user\AppData\Local\Temp\opencode\bd2-noadmin-test.py
 ---
 
 *All binaries build clean: `cargo build --release` → `rust/target/release/bd2-beat-helper.exe` (~13.9 MB).*
+
+---
+
+## ⚠️ 2027-01-01 更新（相容層已移除）
+
+- 舊版 AHK 的 INI 設定檔相容層已從程式碼**永久移除**：`rust/src/settings/legacy_ini.rs` 整個刪除，`model.rs` 的 `legacy_import` 欄位與 `LegacyImport` 型別移除，`paths.rs` 的 `legacy_ini_file()` 與 `BD2_SETTINGS_PATH` 移除，`service.rs` 不再把設定鏡像寫回舊 INI。
+- 使用者舊版調好的數值已一次性帶入 `%LOCALAPPDATA%\BrownDust2-Beat-Helper\settings.toml`（不含 `legacy_import` 段落）。
+- 使用者自己的舊 AHK 檔案（`dist\` 內的 `BrownDust2_Settings.ini` 與 `Brown_Dust2_Settings.bak`）**未被刪改**，雜湊值與帶入前相同。

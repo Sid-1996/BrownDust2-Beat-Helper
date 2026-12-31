@@ -3,9 +3,9 @@
 //! BrownDust2 Beat Helper — Rust / Slint / DXGI build.
 //!
 //! The settings live in `%LOCALAPPDATA%\BrownDust2-Beat-Helper\settings.toml`
-//! (typed, versioned, hand editable). The legacy `Brown_Dust2_Settings.ini`
-//! of the AHK build is imported once and kept in sync afterwards, and the
-//! language packs (`lang/*.ini`) stay where they are.
+//! (typed, versioned, hand editable). It is the only file the tool owns:
+//! the ini file of the old AHK build is gone (decision of 2027-01-01), and
+//! the language packs (`lang/*.ini`) stay where they are.
 //!
 //! The failures are first class citizens: every error is a typed value
 //! with a message and an advice (`crate::error`), every event travels
@@ -66,13 +66,11 @@ fn main() {
     // fractions of it and are turned back into pixels with its size.
     let display = display::Display::primary();
 
-    // The settings: the TOML file is the source of truth, the legacy ini
-    // file is imported once when there is no TOML file yet.
+    // The settings: the TOML file is the source of truth. When it is not
+    // there yet, the defaults are written.
     let toml_path = settings::paths::settings_file();
-    let ini_path = settings::paths::legacy_ini_file();
     let lang_dir = settings::paths::lang_dir();
-    let outcome = settings::load_or_import(&toml_path, &ini_path, &display);
-    let imported = outcome.imported.len();
+    let outcome = settings::load_or_default(&toml_path);
     let st = outcome.settings;
     let lg = lang::Lang::load(&lang_dir, &st.global.language);
 
@@ -89,7 +87,7 @@ fn main() {
 
     // The parts of the tool. They are handed to each other explicitly:
     // no module can reach the state of another one.
-    let settings = SettingsService::new(st, display, toml_path, ini_path);
+    let settings = SettingsService::new(st, display, toml_path);
     let lang = LangStore::new(lg, lang_dir);
 
     // The one ledger of the running tool: every key goes through it, and
@@ -251,13 +249,6 @@ fn main() {
     // The welcome message goes first, so a later warning (language pack,
     // hotkeys) stays visible instead of being overwritten by it.
     diag.publish(Event::toast(lg_startup_text(&lang)));
-    if imported > 0 {
-        let msg = {
-            let lg = lang.get();
-            lg.format("settings_imported", &[("count", &imported.to_string())])
-        };
-        diag.publish(Event::toast(msg));
-    }
     if let Some(msg) = language_warning(&lang) {
         diag.publish(Event::toast(msg));
     }

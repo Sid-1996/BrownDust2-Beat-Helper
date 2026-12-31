@@ -143,20 +143,14 @@ impl Actions {
         // path.
         self.engine.stop();
         self.ledger.release_all();
-        // The legacy ini file is only written when the user changed
-        // something: leaving the tool must not touch it.
+        // The settings are written; nothing else is.
         self.settings.save();
         let _ = slint::quit_event_loop();
     }
 
     /// Change the settings and write them out.
-    ///
-    /// The legacy ini file is written as well: it is the mirror the old
-    /// build reads. It is only written when the user changed something, so
-    /// the old settings survive an import untouched.
     fn mutate(&self, change: impl FnOnce(&mut Settings)) {
         self.settings.update(change);
-        self.settings.mark_legacy_dirty();
         if !self.settings.save() {
             self.report_error(&AppError::Settings(SettingsError::Io(
                 "the settings file could not be written".into(),
@@ -176,7 +170,6 @@ impl Actions {
 
     /// Write the settings out.
     pub fn save_settings(&self) {
-        self.settings.mark_legacy_dirty();
         if !self.settings.save() {
             self.toast("tooltip_settings_save_fail");
         }

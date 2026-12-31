@@ -27,7 +27,7 @@
 ## 🇹🇼 繁體中文
 
 **Rust / Slint** 原生 Windows 工具，專為 **棕色塵埃2** 音樂小遊戲自動化設計。  
-具備原生拖曳縮放的偵測框、DXGI 高速顏色偵測、三色獨立開關、綠色長音優化、INI 設定檔相容舊版。
+具備原生拖曳縮放的偵測框、DXGI 高速顏色偵測、三色獨立開關、綠色長音優化。
 
 ### ✨ 功能特色
 - **原生拖曳縮放偵測框 (F3)** — 中心拖移、四角四邊縮放、外部點擊不誤觸，無需管理員權限
@@ -35,7 +35,7 @@
 - **三色偵測獨立開關** — 藍色單擊、粉紅長按、綠色持續按壓可單獨啟停，配合手動協作
 - **綠色 Hold 優化** — 同側優先釋放、50 ms 寬限期吸收閃爍、新偵測階段自動釋放殘留按鍵
 - **連擊模式** — 黑色標記觸發 Z / 交替點擊，最長 80 次
-- **設定檔沿用舊版 AHK 格式** — 與舊版共用 `Brown_Dust2_Settings.ini`；存檔只更新已知鍵的值，原有註解、未知鍵、換行與編碼都保留
+- **型別化 TOML 設定檔** — 設定存在 `%LOCALAPPDATA%\BrownDust2-Beat-Helper\settings.toml`，可手動編輯；舊版 AHK 已淘汰，其數值已一次性帶入
 - **失敗看得見** — 熱鍵註冊結果、按鍵注入被拒、畫面擷取中斷、語言載入失敗都會顯示在介面上
 - **多語言介面** — 繁體中文 / English 即時切換
 - **GitHub Pages 官網** — https://sid-1996.github.io/BrownDust2-Beat-Helper/
@@ -103,7 +103,7 @@
 ## 🇺🇸 English
 
 **Rust / Slint** native Windows tool for **Brown Dust 2** music mini-game automation.  
-Features native drag-resize detection overlays, DXGI high-speed color detection, per-color toggles, green-hold optimization, and INI settings compatible with the legacy AHK build.
+Features native drag-resize detection overlays, DXGI high-speed color detection, per-color toggles, green-hold optimization, and a typed TOML settings file.
 
 ### ✨ Features
 - **Native Drag-Resize Detection Boxes (F3)** — Centre drag, 4-corner/4-edge resize, outside clicks ignored; no admin required
@@ -111,7 +111,7 @@ Features native drag-resize detection overlays, DXGI high-speed color detection,
 - **Per-Color Detection Toggles** — Blue tap, Pink long-press, Green hold can be enabled/disabled independently for manual collaboration
 - **Green Hold Optimization** — Same-side-only release, 50 ms grace period absorbs flicker, new detection session auto-releases stuck keys
 - **Rapid Hit Mode** — Black marker triggers alternating Z / every 10 ms up to 80 hits
-- **Legacy Settings File** — shares `Brown_Dust2_Settings.ini` with the AHK build; saving only updates the known keys and keeps existing comments, unknown keys, line endings and encoding
+- **Typed TOML Settings File** — lives in `%LOCALAPPDATA%\BrownDust2-Beat-Helper\settings.toml` and is hand editable; the old AHK build is retired and its values were carried over once
 - **Visible Failures** — hotkey registration results, rejected key injection, interrupted screen capture and failed language packs are all reported in the UI
 - **Multi-Language UI** — Traditional Chinese / English live switching
 - **GitHub Pages Site** — https://sid-1996.github.io/BrownDust2-Beat-Helper/

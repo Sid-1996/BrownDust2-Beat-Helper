@@ -9,8 +9,8 @@ use crate::core::profile::{PixelRegions, RuntimeProfile};
 use crate::display::Display;
 use crate::settings::model::{HotkeyAction, HotkeyCandidate, Settings};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
 
 /// The settings of the tool, as they are right now.
 pub struct SettingsService {
@@ -21,27 +21,15 @@ pub struct SettingsService {
     display: Display,
     /// The settings file, the source of truth.
     toml_path: PathBuf,
-    /// The legacy ini file, the compatibility mirror.
-    ini_path: PathBuf,
-    /// Set when the user changed something: only then is the legacy ini
-    /// file written, so the old settings survive an import untouched.
-    legacy_dirty: AtomicBool,
 }
 
 impl SettingsService {
     /// The settings of the tool.
-    pub fn new(
-        settings: Settings,
-        display: Display,
-        toml_path: PathBuf,
-        ini_path: PathBuf,
-    ) -> Arc<SettingsService> {
+    pub fn new(settings: Settings, display: Display, toml_path: PathBuf) -> Arc<SettingsService> {
         Arc::new(SettingsService {
             current: Mutex::new(Arc::new(settings)),
             display,
             toml_path,
-            ini_path,
-            legacy_dirty: AtomicBool::new(false),
         })
     }
 
@@ -95,22 +83,10 @@ impl SettingsService {
         plan
     }
 
-    /// Write the settings file and, when the user changed something, the
-    /// legacy ini file as well.
+    /// Write the settings file.
     pub fn save(&self) -> bool {
         let settings = self.current();
-        let ok = crate::settings::store::save(&self.toml_path, &settings).is_ok();
-        if self.legacy_dirty.swap(false, Ordering::AcqRel) {
-            let legacy = crate::settings::legacy_ini::mirror(&settings, &self.display);
-            let _ = legacy.save(&self.ini_path);
-        }
-        ok
-    }
-
-    /// Remember that the user changed something: the legacy ini file is
-    /// written with the next save.
-    pub fn mark_legacy_dirty(&self) {
-        self.legacy_dirty.store(true, Ordering::Release);
+        crate::settings::store::save(&self.toml_path, &settings).is_ok()
     }
 
     /// The screen of the user.
@@ -138,7 +114,6 @@ mod tests {
                 dpi: 96,
             },
             std::path::PathBuf::from("settings.toml"),
-            std::path::PathBuf::from("Brown_Dust2_Settings.ini"),
         )
     }
 

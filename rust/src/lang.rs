@@ -137,7 +137,6 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "report_version",
     "resolution",
     "right_button",
-    "settings_imported",
     "settings_saved",
     "status_ready",
     "status_running",

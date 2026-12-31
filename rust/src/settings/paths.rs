@@ -1,10 +1,9 @@
 //! Where the files of the tool live.
 //!
 //! The settings file belongs to the user, not to the repository: it goes
-//! into the local application data of the machine. The legacy ini file of
-//! the AHK build stays next to the executable (the layout of the release
-//! zip), so a dev build never rewrites the file that is tracked in the
-//! repository.
+//! into the local application data of the machine. The language packs
+//! stay next to the executable (the layout of the release zip) or in the
+//! source tree (a dev build has no `lang/` next to its executable).
 
 use std::path::PathBuf;
 
@@ -17,6 +16,9 @@ pub fn local_app_dir() -> PathBuf {
 }
 
 /// The settings file: the source of truth.
+///
+/// `BD2_TOML_PATH` points the tool at another file; it is the way the
+/// tests work without touching the file of the user.
 pub fn settings_file() -> PathBuf {
     match std::env::var_os("BD2_TOML_PATH") {
         Some(p) if !p.is_empty() => PathBuf::from(p),
@@ -41,24 +43,6 @@ fn exe_dirs() -> Vec<PathBuf> {
         }
     }
     dirs
-}
-
-/// The legacy ini file of the AHK build.
-///
-/// `BD2_SETTINGS_PATH` overrides the location entirely.
-pub fn legacy_ini_file() -> PathBuf {
-    let ini_name = "BrownDust2_Settings.ini";
-    match std::env::var_os("BD2_SETTINGS_PATH") {
-        Some(p) if !p.is_empty() => PathBuf::from(p),
-        _ => {
-            let dirs = exe_dirs();
-            dirs.iter()
-                .map(|d| d.join(ini_name))
-                .find(|p| p.exists())
-                .or_else(|| dirs.first().map(|d| d.join(ini_name)))
-                .unwrap_or_else(|| PathBuf::from(ini_name))
-        }
-    }
 }
 
 /// The directory of the language packs.

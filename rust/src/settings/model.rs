@@ -2,9 +2,8 @@
 //!
 //! The model is the single source of truth of the settings. It is written
 //! to `%LOCALAPPDATA%\BrownDust2-Beat-Helper\settings.toml` and read back
-//! from there. The legacy `Brown_Dust2_Settings.ini` of the AHK build is
-//! imported **once** (the importer never writes that file) and is kept in
-//! sync afterwards as a compatibility mirror.
+//! from there. The ini file of the old AHK build is gone (decision of
+//! 2027-01-01): the TOML file is the only file the tool owns.
 //!
 //! Everything that describes the game lives in a profile; the global
 //! settings hold what belongs to the installation (language, log file,
@@ -486,15 +485,6 @@ impl Default for GlobalSettings {
     }
 }
 
-/// What came from the legacy ini file.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct LegacyImport {
-    /// The file the values came from.
-    pub source: String,
-    /// The items that were taken over.
-    pub items: Vec<String>,
-}
-
 /// The settings of the tool.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Settings {
@@ -508,8 +498,6 @@ pub struct Settings {
     pub profiles: BTreeMap<String, GameProfile>,
     /// The hotkeys, by action.
     pub hotkeys: BTreeMap<String, HotkeyBinding>,
-    /// What was imported from the legacy ini file, if anything.
-    pub legacy_import: Option<LegacyImport>,
 }
 
 impl Default for Settings {
@@ -522,7 +510,6 @@ impl Default for Settings {
             active_profile: DEFAULT_PROFILE_ID.to_string(),
             profiles,
             hotkeys: default_hotkeys(),
-            legacy_import: None,
         }
     }
 }
@@ -627,7 +614,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_regions_are_the_legacy_pixels_of_1920x1080() {
+    fn the_default_regions_are_the_shipped_pixels_of_1920x1080() {
         let regions = Regions::defaults();
         assert_eq!(
             regions.left.to_pixels(1920, 1080),

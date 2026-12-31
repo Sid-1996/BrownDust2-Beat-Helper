@@ -151,7 +151,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_match_the_legacy_constants() {
+    fn defaults_match_the_shipped_constants() {
         let p = RuntimeProfile::default();
         assert_eq!(p.regions.left, DEFAULT_LEFT);
         assert_eq!(p.regions.right, DEFAULT_RIGHT);
@@ -170,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn default_keys_are_the_legacy_virtual_keys() {
+    fn default_keys_are_the_shipped_virtual_keys() {
         let p = RuntimeProfile::default();
         assert_eq!(p.keys.left_tap, 0x5A, "Z");
         assert_eq!(p.keys.left_alt, 0x58, "X");

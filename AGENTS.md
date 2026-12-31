@@ -2,7 +2,7 @@
 
 ## 專案概述
 
-Rust / Slint 原生 Windows 工具，自動化手機遊戲《棕色塵埃2》的音遊節奏小遊戲。透過 DXGI Desktop Duplication 高速偵測螢幕顏色，自動執行對應按鍵操作。舊版 AutoHotkey v2 已於 v1.0.3 移除。
+Rust / Slint 原生 Windows 工具，自動化手機遊戲《棕色塵埃2》的音遊節奏小遊戲。透過 DXGI Desktop Duplication 高速偵測螢幕顏色，自動執行對應按鍵操作。舊版 AutoHotkey v2 已於 v1.0.3 移除；舊 AHK 的 INI 設定檔相容層於 2027-01-01 一併移除（數值已一次性帶入 TOML），產品只維護 TOML 設定檔。
 
 ## 目錄結構
 
@@ -14,7 +14,7 @@ Rust / Slint 原生 Windows 工具，自動化手機遊戲《棕色塵埃2》的
 │   │   ├── capture.rs               # DXGI Desktop Duplication 畫面擷取與顏色偵測
 │   │   ├── actions.rs               # 四種按鍵模式（單擊 / 長按 / 持續按壓 / 連擊）
 │   │   ├── input.rs                 # SendInput 按鍵注入
-│   │   ├── settings.rs              # Brown_Dust2_Settings.ini 讀寫（相容舊版 AHK 格式）
+│   │   ├── settings/               # 型別化 TOML 設定模型、儲存、路徑、服務
 │   │   ├── lang.rs                  # 多語言 INI 解析
 │   │   └── state.rs                 # 共享執行狀態
 │   ├── ui/app.slint                 # Slint UI 定義
@@ -28,7 +28,6 @@ Rust / Slint 原生 Windows 工具，自動化手機遊戲《棕色塵埃2》的
 │   └── en-US.ini                    # 英文語言包
 ├── assets/                          # README / 品牌資產
 ├── poc/                             # 效能基準測試 / POC（非主程式）
-├── Brown_Dust2_Settings.ini         # 設定檔 (自動讀寫，留根目錄)
 ├── AGENTS.md                        # 本檔案 — AI agent 工作指引
 ├── CONTRIBUTING.md                  # 貢獻指南
 ├── README.md                        # 專案說明文件
@@ -46,7 +45,7 @@ cargo build --release --manifest-path rust/Cargo.toml
 ## 開發規範
 
 - 主程式預設以一般權限（medium integrity）啟動，不強制 UAC 提權；若遊戲本身以管理員執行需要送出按鍵，由使用者自行右鍵「以管理員身分執行」。
-- `Brown_Dust2_Settings.ini` 保持與舊版 AHK 相容，不隨意變更既有 key 名稱。
+- 舊版 AHK 的 INI 相容層已移除（2027-01-01）：程式只讀寫 `%LOCALAPPDATA%\BrownDust2-Beat-Helper\settings.toml`，不再讀寫任何舊格式檔案；使用者的舊 INI 檔案一律不得刪改。
 - `rust/Cargo.toml` 的 `slint` 關閉 `accessibility` feature（避免依賴 `windows` 0.6x raw-dylib 與 `dlltool`）。
 
 ## 語言檔維護
