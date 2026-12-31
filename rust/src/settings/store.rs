@@ -139,10 +139,7 @@ mod tests {
             "[profiles.brown-dust-2.timings]",
             "[hotkeys.toggle_overlay]",
         ] {
-            assert!(
-                text.contains(expected),
-                "the file lacks {expected}: {text}"
-            );
+            assert!(text.contains(expected), "the file lacks {expected}: {text}");
         }
         std::fs::remove_file(&path).ok();
     }
