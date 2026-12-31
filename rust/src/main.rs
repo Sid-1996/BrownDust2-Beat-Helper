@@ -77,7 +77,9 @@ fn main() {
         let s = shared.clone();
         let weak = ui.as_weak();
         ui.on_language_changed(move |i| {
-            let Some((code, _)) = lang::list(&s.lang_dir).get(i as usize).cloned() else { return };
+            let Some((code, _)) = lang::list(&s.lang_dir).get(i as usize).cloned() else {
+                return;
+            };
             if let Some(h) = weak.upgrade() {
                 actions::set_language(&s, &h, &code);
             }
@@ -91,13 +93,81 @@ fn main() {
         });
     }
 
-    win::start(shared.clone());
+    // The welcome message goes first, so a later warning (language pack,
+    // hotkeys) stays visible instead of being overwritten by it.
     shared.toast(lg_startup_text(&shared));
+    if let Some(msg) = language_warning(&shared) {
+        shared.toast(msg);
+    }
+    win::start(shared.clone());
     ui.run().expect("run Slint event loop");
 }
 
 fn lg_startup_text(s: &Shared) -> String {
     s.lang.lock().unwrap().get("tooltip_startup").to_string()
+}
+
+/// Warning shown when the requested language pack is not available.
+fn language_warning(s: &Arc<Shared>) -> Option<String> {
+    let lg = s.lang.lock().unwrap();
+    if lg.failed {
+        // Without any pack the wording cannot come from lang/*.ini, so the
+        // file that has to be restored is named instead.
+        return Some(format!(
+            "{}: {}",
+            s.lang_dir.join("zh-TW.ini").display(),
+            lang::LANG_LOAD_FAIL_HINT
+        ));
+    }
+    let code = lg.fallback_from.clone()?;
+    Some(
+        lg.get("tooltip_language_load_fail")
+            .replace("{code}", &code),
+    )
+}
+
+/// Which global hotkeys could be registered, e.g. "F1 ✓  F12 ✗ (0x80070581)".
+fn hotkey_status_text(s: &Shared) -> String {
+    let lg = s.lang.lock().unwrap();
+    let infos = s.hotkeys.lock().unwrap();
+    if infos.is_empty() {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    for i in infos.iter() {
+        let mark = lg.get(if i.ok {
+            "hotkey_state_ok"
+        } else {
+            "hotkey_state_fail"
+        });
+        match &i.error {
+            Some(e) => parts.push(format!("{} {} ({})", i.key, mark, e)),
+            None => parts.push(format!("{} {}", i.key, mark)),
+        }
+    }
+    format!("{} {}", lg.get("hotkey_status"), parts.join("  "))
+}
+
+/// State of the language pack: loaded, replaced by the fallback pack or
+/// not readable at all.
+fn language_status_text(s: &Shared) -> String {
+    let lg = s.lang.lock().unwrap();
+    if lg.failed {
+        return format!(
+            "{} {}: {}",
+            lg.get("language"),
+            lang::LANG_LOAD_FAIL_HINT,
+            s.lang_dir.join("zh-TW.ini").display()
+        );
+    }
+    match &lg.fallback_from {
+        Some(code) => format!(
+            "{} {}",
+            lg.get("language"),
+            lg.get("language_status_fallback").replace("{code}", code)
+        ),
+        None => format!("{} {}", lg.get("language"), lg.get("language_status_ok")),
+    }
 }
 
 /// Copy every translatable string from the active language pack into the UI.
@@ -138,7 +208,13 @@ pub fn apply_texts(ui: &App, s: &Shared) {
     let current = s.settings.lock().unwrap().language.clone();
     let names: Vec<slint::SharedString> = langs.iter().map(|l| l.1.clone().into()).collect();
     ui.set_languages(ModelRc::new(VecModel::from(names)));
-    ui.set_lang_index(langs.iter().position(|l| l.0 == current).map(|i| i as i32).unwrap_or(0));
+    ui.set_lang_index(
+        langs
+            .iter()
+            .position(|l| l.0 == current)
+            .map(|i| i as i32)
+            .unwrap_or(0),
+    );
     ui.set_tolerance(s.settings.lock().unwrap().variation);
 }
 
@@ -147,7 +223,12 @@ pub fn sync(ui: &App, s: &Shared) {
     ui.set_running(s.running.load(std::sync::atomic::Ordering::Acquire));
     let hits = s.hits.load(std::sync::atomic::Ordering::Relaxed);
     ui.set_subheading(
-        format!("DXGI · Rust · {} {}", s.lang.lock().unwrap().get("hits"), hits).into(),
+        format!(
+            "DXGI · Rust · {} {}",
+            s.lang.lock().unwrap().get("hits"),
+            hits
+        )
+        .into(),
     );
     ui.set_tolerance(s.settings.lock().unwrap().variation);
     {
@@ -157,4 +238,6 @@ pub fn sync(ui: &App, s: &Shared) {
         ui.set_enable_green(st.enable_green);
     }
     ui.set_toast(s.toast_text.lock().unwrap().clone().into());
+    ui.set_hotkey_status(hotkey_status_text(s).into());
+    ui.set_lang_status(language_status_text(s).into());
 }

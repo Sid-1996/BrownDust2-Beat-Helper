@@ -9,7 +9,7 @@
 //! corner resizing.
 
 use crate::actions;
-use crate::state::Shared;
+use crate::state::{HotkeyInfo, Shared};
 use std::cell::RefCell;
 use std::sync::Arc;
 use windows::core::{w, PCWSTR};
@@ -17,7 +17,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT, VK_F1, VK_F3, VK_F4, VK_F12,
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT, VK_F1, VK_F12, VK_F3, VK_F4,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -43,7 +43,12 @@ pub fn post(s: &Shared, msg: u32) {
     let hwnd = s.win_hwnd.load(std::sync::atomic::Ordering::Acquire);
     if hwnd != 0 {
         unsafe {
-            let _ = PostMessageW(HWND(hwnd as *mut core::ffi::c_void), msg, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(
+                HWND(hwnd as *mut core::ffi::c_void),
+                msg,
+                WPARAM(0),
+                LPARAM(0),
+            );
         }
     }
 }
@@ -95,19 +100,58 @@ unsafe fn thread_main(shared: Arc<Shared>) {
         None,
     )
     .unwrap();
-    with_shared(|s| s.win_hwnd.store(hwnd.0 as isize as i64, std::sync::atomic::Ordering::Release));
+    with_shared(|s| {
+        s.win_hwnd
+            .store(hwnd.0 as isize as i64, std::sync::atomic::Ordering::Release)
+    });
 
     let mods = HOT_KEY_MODIFIERS(MOD_NOREPEAT.0);
+    let mut infos: Vec<HotkeyInfo> = Vec::new();
     for (id, vk, name) in [
         (ID_F1, VK_F1, "F1"),
         (ID_F3, VK_F3, "F3"),
         (ID_F4, VK_F4, "F4"),
         (ID_F12, VK_F12, "F12"),
     ] {
-        if let Err(e) = RegisterHotKey(hwnd, id as i32, mods, vk.0 as u32) {
-            eprintln!("RegisterHotKey({name}) failed: {e}");
-        }
+        let info = match RegisterHotKey(hwnd, id as i32, mods, vk.0 as u32) {
+            Ok(()) => HotkeyInfo {
+                key: name.to_string(),
+                ok: true,
+                error: None,
+            },
+            Err(e) => {
+                eprintln!("RegisterHotKey({name}) failed: {e}");
+                HotkeyInfo {
+                    key: name.to_string(),
+                    ok: false,
+                    error: Some(format!("0x{:08X}", e.code().0 as u32)),
+                }
+            }
+        };
+        infos.push(info);
     }
+    // The result is shown in the UI (and as a toast when a hotkey is
+    // missing): a release build has no console, so eprintln is invisible.
+    with_shared(|s| {
+        let failed: Vec<HotkeyInfo> = infos.iter().filter(|i| !i.ok).cloned().collect();
+        *s.hotkeys.lock().unwrap() = infos;
+        s.refresh();
+        if !failed.is_empty() {
+            let msg = {
+                let lg = s.lang.lock().unwrap();
+                failed
+                    .iter()
+                    .map(|i| {
+                        lg.get("tooltip_hotkey_failed")
+                            .replace("{key}", &i.key)
+                            .replace("{error}", i.error.as_deref().unwrap_or(""))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            s.toast(msg);
+        }
+    });
 
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -132,7 +176,7 @@ unsafe extern "system" fn hotkey_proc(hwnd: HWND, msg: u32, wp: WPARAM, _lp: LPA
             LRESULT(0)
         }
         MSG_TOGGLE_OVERLAYS => {
-            with_shared(|s| toggle_overlays(s));
+            with_shared(toggle_overlays);
             LRESULT(0)
         }
         MSG_SYNC_OVERLAYS => {
@@ -158,12 +202,22 @@ fn toggle_overlays(s: &Arc<Shared>) {
             }
         });
         if !s.save() {
-            s.toast(s.lang.lock().unwrap().get("tooltip_settings_save_fail").to_string());
+            s.toast(
+                s.lang
+                    .lock()
+                    .unwrap()
+                    .get("tooltip_settings_save_fail")
+                    .to_string(),
+            );
         }
     } else {
         sync_overlays();
     }
-    let key = if show { "tooltip_overlay_show" } else { "tooltip_overlay_hide" };
+    let key = if show {
+        "tooltip_overlay_show"
+    } else {
+        "tooltip_overlay_hide"
+    };
     let text = s.lang.lock().unwrap().get(key).to_string();
     s.toast(text);
 }
@@ -322,12 +376,26 @@ fn commit_rect(hwnd: HWND, save: bool) {
         }
         drop(st);
         if save && !s.save() {
-            s.toast(s.lang.lock().unwrap().get("tooltip_settings_save_fail").to_string());
+            s.toast(
+                s.lang
+                    .lock()
+                    .unwrap()
+                    .get("tooltip_settings_save_fail")
+                    .to_string(),
+            );
         }
         if save {
             let lg = s.lang.lock().unwrap();
-            let key = if which == 2 { "rapid_hit" } else if which == 0 { "left_button" } else { "right_button" };
-            let msg = lg.get("tooltip_position_updated").replace("{desc}", lg.get(key));
+            let key = if which == 2 {
+                "rapid_hit"
+            } else if which == 0 {
+                "left_button"
+            } else {
+                "right_button"
+            };
+            let msg = lg
+                .get("tooltip_position_updated")
+                .replace("{desc}", lg.get(key));
             drop(lg);
             s.toast(msg);
         }
@@ -388,19 +456,29 @@ unsafe fn update_layered_overlay_inner(hwnd: HWND) {
     let (dib, bits) = dib_section(mem_dc, w, h);
     let old_dib = SelectObject(mem_dc, dib);
     let pixels = std::slice::from_raw_parts_mut(bits, n * 4);
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
         px.copy_from_slice(&[0, 0, 0, 1]); // interior: alpha 1, invisible but hittable
     }
 
     // border + corners via GDI, then force those regions to alpha 255
-    let fill_region = |dc: HDC, x0: i32, y0: i32, x1: i32, y1: i32, brush: HBRUSH, px: &mut [u8]| {
-        let _ = FillRect(dc, &RECT { left: x0, top: y0, right: x1, bottom: y1 }, brush);
-        for y in y0.max(0)..y1.min(h) {
-            for x in x0.max(0)..x1.min(w) {
-                px[((y * w + x) as usize) * 4 + 3] = 255;
+    let fill_region =
+        |dc: HDC, x0: i32, y0: i32, x1: i32, y1: i32, brush: HBRUSH, px: &mut [u8]| {
+            let _ = FillRect(
+                dc,
+                &RECT {
+                    left: x0,
+                    top: y0,
+                    right: x1,
+                    bottom: y1,
+                },
+                brush,
+            );
+            for y in y0.max(0)..y1.min(h) {
+                for x in x0.max(0)..x1.min(w) {
+                    px[((y * w + x) as usize) * 4 + 3] = 255;
+                }
             }
-        }
-    };
+        };
     let red = CreateSolidBrush(COLORREF(0x0000FF));
     for r in [
         (0, 0, w, 3),
@@ -425,7 +503,9 @@ unsafe fn update_layered_overlay_inner(hwnd: HWND) {
     // centred label (lime) drawn into a mask, then composited premultiplied
     let which = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize;
     let label = SHARED.with(|s| {
-        s.borrow().as_ref().map(|s| s.lang.lock().unwrap().get(LABEL_KEYS[which]).to_string())
+        s.borrow()
+            .as_ref()
+            .map(|s| s.lang.lock().unwrap().get(LABEL_KEYS[which]).to_string())
     });
     if let Some(text) = label {
         if !text.is_empty() {
@@ -433,14 +513,33 @@ unsafe fn update_layered_overlay_inner(hwnd: HWND) {
             let (mask_dib, mask_bits) = dib_section(mask_dc, w, h);
             let old_mask = SelectObject(mask_dc, mask_dib);
             let black = CreateSolidBrush(COLORREF(0x000000));
-            let _ = FillRect(mask_dc, &RECT { left: 0, top: 0, right: w, bottom: h }, black);
+            let _ = FillRect(
+                mask_dc,
+                &RECT {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                },
+                black,
+            );
             let _ = DeleteObject(black);
             SetBkMode(mask_dc, TRANSPARENT);
             SetTextColor(mask_dc, COLORREF(0xFFFFFF));
             let old_font = SelectObject(mask_dc, GetStockObject(DEFAULT_GUI_FONT));
             let mut wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-            let mut trc = RECT { left: 0, top: h / 2 - 9, right: w, bottom: h / 2 + 9 };
-            let _ = DrawTextW(mask_dc, &mut wide, &mut trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            let mut trc = RECT {
+                left: 0,
+                top: h / 2 - 9,
+                right: w,
+                bottom: h / 2 + 9,
+            };
+            let _ = DrawTextW(
+                mask_dc,
+                &mut wide,
+                &mut trc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
             SelectObject(mask_dc, old_font);
             let mask = std::slice::from_raw_parts(mask_bits, n * 4);
             for i in 0..n {
@@ -459,7 +558,10 @@ unsafe fn update_layered_overlay_inner(hwnd: HWND) {
         }
     }
 
-    let pos = POINT { x: wrc.left, y: wrc.top };
+    let pos = POINT {
+        x: wrc.left,
+        y: wrc.top,
+    };
     let size = SIZE { cx: w, cy: h };
     let blend = BLENDFUNCTION {
         BlendOp: AC_SRC_OVER as u8,

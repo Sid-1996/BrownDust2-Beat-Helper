@@ -19,8 +19,8 @@ use windows::core::Interface;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::Threading::{
     CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
 };
@@ -34,19 +34,54 @@ const BLACK: (u8, u8, u8) = (0x00, 0x00, 0x07);
 /// transitions) so a hold is not released and re-struck spuriously.
 const GREEN_RELEASE_GRACE: Duration = Duration::from_millis(50);
 const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
+/// How many consecutive rejected key injections are needed before the user
+/// is warned. UIPI blocks every event of an elevated game, so a couple of
+/// failures is enough to be sure the input is not reaching the game.
+const INJECT_FAIL_THRESHOLD: u32 = 3;
 
 /// Entry point of the detector thread. Re-creates the duplication session
 /// if the desktop is lost (display mode change, fullscreen switch) while running.
 pub fn run(shared: Arc<Shared>) {
+    let mut interrupted = false;
     while shared.running.load(Ordering::Acquire) {
-        if let Err(e) = Detector::start(&shared).and_then(|mut d| d.run()) {
-            if shared.running.load(Ordering::Acquire) {
-                eprintln!("capture session ended: {e}; retrying");
-                sleep_ms(300);
+        let mut detector = match Detector::start(&shared) {
+            Ok(d) => {
+                // A fresh session is up: a later interruption is reported again.
+                interrupted = false;
+                d
             }
+            Err(e) => {
+                input::release_all();
+                report_interrupted(&shared, e, &mut interrupted);
+                sleep_ms(300);
+                continue;
+            }
+        };
+        if let Err(e) = detector.run() {
+            // The duplication session died (display change, fullscreen
+            // switch). Release every held key right now instead of waiting
+            // for the retry delay, so a green hold cannot get stuck.
+            input::release_all();
+            report_interrupted(&shared, e, &mut interrupted);
+            sleep_ms(300);
         }
     }
     input::release_all();
+}
+
+/// Tell the user that the screen capture was interrupted. Reported once per
+/// interruption so a failing session cannot spam the status line.
+fn report_interrupted(shared: &Arc<Shared>, e: windows::core::Error, interrupted: &mut bool) {
+    eprintln!("capture session ended: {e}; retrying");
+    if *interrupted {
+        return;
+    }
+    *interrupted = true;
+    let msg = {
+        let lg = shared.lang.lock().unwrap();
+        lg.get("tooltip_capture_interrupted").to_string()
+    };
+    shared.toast(msg);
 }
 
 struct Frame {
@@ -61,7 +96,14 @@ struct Frame {
 
 impl Frame {
     fn empty() -> Self {
-        Frame { buf: Vec::new(), stride: 0, w: 0, h: 0, ox: 0, oy: 0 }
+        Frame {
+            buf: Vec::new(),
+            stride: 0,
+            w: 0,
+            h: 0,
+            ox: 0,
+            oy: 0,
+        }
     }
 
     /// True if any pixel inside `r` is within `var` of `c` per channel
@@ -101,6 +143,10 @@ struct Detector {
     held: Option<u16>,
     /// When green was first seen absent while a key is held (grace timer).
     green_absent_since: Option<Instant>,
+    /// Consecutive key injections Windows refused to send.
+    inject_failures: u32,
+    /// Set once the user has been warned about blocked input.
+    input_blocked: bool,
 }
 
 impl Detector {
@@ -139,7 +185,9 @@ impl Detector {
                     }
                 }
             }
-            let (output, output_size) = output.ok_or_else(|| windows::core::Error::from(windows::core::HRESULT(0x887A0002u32 as i32)))?; // DXGI_ERROR_NOT_FOUND
+            let (output, output_size) = output.ok_or_else(|| {
+                windows::core::Error::from(windows::core::HRESULT(0x887A0002u32 as i32))
+            })?; // DXGI_ERROR_NOT_FOUND
             let output1: IDXGIOutput1 = output.cast()?;
             let dup = output1.DuplicateOutput(&device)?;
 
@@ -153,6 +201,8 @@ impl Detector {
                 frame: Frame::empty(),
                 held: None,
                 green_absent_since: None,
+                inject_failures: 0,
+                input_blocked: false,
             };
             // A previous session may have left a key physically down when
             // its duplication session died; never inherit that state.
@@ -166,7 +216,10 @@ impl Detector {
     fn refresh(&mut self, timeout_ms: u32) -> windows::core::Result<bool> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
-        match unsafe { self.dup.AcquireNextFrame(timeout_ms, &mut info, &mut resource) } {
+        match unsafe {
+            self.dup
+                .AcquireNextFrame(timeout_ms, &mut info, &mut resource)
+        } {
             Ok(()) => {}
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
             Err(e) => return Err(e),
@@ -184,8 +237,18 @@ impl Detector {
         let regions = [st.left, st.right, st.rapid];
         let bx = regions.iter().map(|r| r.x1).min().unwrap().max(0);
         let by = regions.iter().map(|r| r.y1).min().unwrap().max(0);
-        let br = regions.iter().map(|r| r.x2).max().unwrap().min(self.output_size.0);
-        let bb = regions.iter().map(|r| r.y2).max().unwrap().min(self.output_size.1);
+        let br = regions
+            .iter()
+            .map(|r| r.x2)
+            .max()
+            .unwrap()
+            .min(self.output_size.0);
+        let bb = regions
+            .iter()
+            .map(|r| r.y2)
+            .max()
+            .unwrap()
+            .min(self.output_size.1);
         let (bw, bh) = ((br - bx).max(0), (bb - by).max(0));
         if bw == 0 || bh == 0 {
             return Ok(());
@@ -196,10 +259,19 @@ impl Detector {
                 self.staging_size = (bw, bh);
             }
             let staging = self.staging.as_ref().unwrap();
-            let sbox = D3D11_BOX { left: bx as u32, top: by as u32, front: 0, right: br as u32, bottom: bb as u32, back: 1 };
-            self.context.CopySubresourceRegion(staging, 0, 0, 0, 0, &tex, 0, Some(&sbox));
+            let sbox = D3D11_BOX {
+                left: bx as u32,
+                top: by as u32,
+                front: 0,
+                right: br as u32,
+                bottom: bb as u32,
+                back: 1,
+            };
+            self.context
+                .CopySubresourceRegion(staging, 0, 0, 0, 0, &tex, 0, Some(&sbox));
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            self.context
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
             let stride = mapped.RowPitch as usize;
             let row_bytes = (bw * 4) as usize;
             self.frame.buf.resize(row_bytes * bh as usize, 0);
@@ -207,9 +279,13 @@ impl Detector {
             let src = mapped.pData as *const u8;
             let dst = self.frame.buf.as_mut_ptr();
             for y in 0..bh as usize {
-                std::ptr::copy_nonoverlapping(src.add(y * stride), dst.add(y * row_bytes), row_bytes);
+                std::ptr::copy_nonoverlapping(
+                    src.add(y * stride),
+                    dst.add(y * row_bytes),
+                    row_bytes,
+                );
             }
-            let _ = self.context.Unmap(staging, 0);
+            self.context.Unmap(staging, 0);
             self.frame.stride = row_bytes;
             self.frame.w = bw;
             self.frame.h = bh;
@@ -226,7 +302,10 @@ impl Detector {
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Usage: D3D11_USAGE_STAGING,
             BindFlags: 0,
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
@@ -234,7 +313,8 @@ impl Detector {
         };
         let mut tex: Option<ID3D11Texture2D> = None;
         unsafe {
-            self.device()?.CreateTexture2D(&desc, None, Some(&mut tex))?;
+            self.device()?
+                .CreateTexture2D(&desc, None, Some(&mut tex))?;
         }
         Ok(tex.unwrap())
     }
@@ -260,25 +340,30 @@ impl Detector {
 
             if f.has(st.rapid, BLACK, var) {
                 self.release_held();
-                self.rapid(&st, var)?;
-                self.count_hit();
+                if self.rapid(&st, var)? {
+                    self.count_hit();
+                }
             } else if st.enable_pink && f.has(st.left, PINK, var) {
                 self.release_held_if(VK_LEFT_KEY);
-                self.long_press(VK_LEFT_KEY, VK_LEFT_ALT)?;
-                self.count_hit();
+                if self.long_press(VK_LEFT_KEY, VK_LEFT_ALT)? {
+                    self.count_hit();
+                }
             } else if st.enable_pink && f.has(st.right, PINK, var) {
                 self.release_held_if(VK_RIGHT_KEY);
-                self.long_press(VK_RIGHT_KEY, VK_RIGHT_ALT)?;
-                self.count_hit();
+                if self.long_press(VK_RIGHT_KEY, VK_RIGHT_ALT)? {
+                    self.count_hit();
+                }
             } else if st.enable_blue && f.has(st.left, BLUE, var) {
                 self.release_held_if(VK_LEFT_KEY);
-                input::tap(VK_LEFT_KEY);
-                self.count_hit();
+                if self.inject(input::tap(VK_LEFT_KEY)) {
+                    self.count_hit();
+                }
                 sleep_ms(5);
             } else if st.enable_blue && f.has(st.right, BLUE, var) {
                 self.release_held_if(VK_RIGHT_KEY);
-                input::tap(VK_RIGHT_KEY);
-                self.count_hit();
+                if self.inject(input::tap(VK_RIGHT_KEY)) {
+                    self.count_hit();
+                }
                 sleep_ms(5);
             } else {
                 if !st.enable_green {
@@ -291,13 +376,19 @@ impl Detector {
                 let right_green = f.has(st.right, GREEN, var);
                 if left_green || right_green {
                     self.green_absent_since = None;
-                    let want = if left_green { VK_LEFT_KEY } else { VK_RIGHT_KEY };
+                    let want = if left_green {
+                        VK_LEFT_KEY
+                    } else {
+                        VK_RIGHT_KEY
+                    };
                     if self.held != Some(want) {
-                        input::key_up(VK_LEFT_KEY);
-                        input::key_up(VK_RIGHT_KEY);
-                        input::key_down(want);
+                        self.inject(input::key_up(VK_LEFT_KEY));
+                        self.inject(input::key_up(VK_RIGHT_KEY));
+                        let pressed = self.inject(input::key_down(want));
                         self.held = Some(want);
-                        self.count_hit();
+                        if pressed {
+                            self.count_hit();
+                        }
                     }
                 } else {
                     self.maybe_release_after_grace(true);
@@ -309,9 +400,31 @@ impl Detector {
     fn release_held(&mut self) {
         self.green_absent_since = None;
         if self.held.take().is_some() {
-            input::key_up(VK_LEFT_KEY);
-            input::key_up(VK_RIGHT_KEY);
+            self.inject(input::key_up(VK_LEFT_KEY));
+            self.inject(input::key_up(VK_RIGHT_KEY));
         }
+    }
+
+    /// Record the result of one key injection. Returns true when Windows
+    /// accepted the event. Repeated failures mean the input is blocked
+    /// (an elevated game rejects synthetic input through UIPI), which is
+    /// reported to the user once.
+    fn inject(&mut self, ok: bool) -> bool {
+        if ok {
+            self.inject_failures = 0;
+            self.input_blocked = false;
+            return true;
+        }
+        self.inject_failures += 1;
+        if self.inject_failures >= INJECT_FAIL_THRESHOLD && !self.input_blocked {
+            self.input_blocked = true;
+            let msg = {
+                let lg = self.shared.lang.lock().unwrap();
+                lg.get("tooltip_input_blocked").to_string()
+            };
+            self.shared.toast(msg);
+        }
+        false
     }
 
     /// Release the held key only if it is this side's key. A higher-priority
@@ -352,21 +465,23 @@ impl Detector {
     }
 
     /// Z + X (left) or / + . (right), 25 ms apart, then release both.
-    fn long_press(&mut self, key: u16, alt: u16) -> windows::core::Result<()> {
+    /// Returns false when Windows refused one of the events.
+    fn long_press(&mut self, key: u16, alt: u16) -> windows::core::Result<bool> {
         // Release only this sequence's keys: the other side may be holding a
         // green note that must stay down.
-        input::key_up(key);
-        input::key_up(alt);
-        input::key_down(key);
+        let mut ok = true;
+        ok &= self.inject(input::key_up(key));
+        ok &= self.inject(input::key_up(alt));
+        ok &= self.inject(input::key_down(key));
         sleep_ms(25);
         if self.check_running()? {
-            input::key_down(alt);
+            ok &= self.inject(input::key_down(alt));
             sleep_ms(25);
             let _ = self.check_running();
         }
-        input::key_up(key);
-        input::key_up(alt);
-        Ok(())
+        ok &= self.inject(input::key_up(key));
+        ok &= self.inject(input::key_up(alt));
+        Ok(ok)
     }
 
     /// False (after releasing keys) once automation has been switched off.
@@ -379,8 +494,10 @@ impl Detector {
     }
 
     /// Alternate Z and / every 10 ms while the black rapid marker is visible.
-    fn rapid(&mut self, st: &Settings, var: i32) -> windows::core::Result<()> {
+    /// Returns false when Windows refused one of the events.
+    fn rapid(&mut self, st: &Settings, var: i32) -> windows::core::Result<bool> {
         let mut down = false;
+        let mut ok = true;
         for _ in 0..80 {
             if !self.check_running()? {
                 break;
@@ -392,22 +509,22 @@ impl Detector {
                 break;
             }
             if down {
-                input::key_up(VK_LEFT_KEY);
+                ok &= self.inject(input::key_up(VK_LEFT_KEY));
             } else {
-                input::key_down(VK_LEFT_KEY);
+                ok &= self.inject(input::key_down(VK_LEFT_KEY));
             }
             sleep_ms(10);
             if down {
-                input::key_up(VK_RIGHT_KEY);
+                ok &= self.inject(input::key_up(VK_RIGHT_KEY));
             } else {
-                input::key_down(VK_RIGHT_KEY);
+                ok &= self.inject(input::key_down(VK_RIGHT_KEY));
             }
             sleep_ms(10);
             down = !down;
         }
-        input::key_up(VK_LEFT_KEY);
-        input::key_up(VK_RIGHT_KEY);
-        Ok(())
+        ok &= self.inject(input::key_up(VK_LEFT_KEY));
+        ok &= self.inject(input::key_up(VK_RIGHT_KEY));
+        Ok(ok)
     }
 }
 
@@ -415,13 +532,19 @@ impl Detector {
 /// timer (plain `Sleep` is quantised to the 15.6 ms system tick).
 fn sleep_ms(ms: u32) {
     thread_local! {
-        static TIMER: RefCell<Option<windows::Win32::Foundation::HANDLE>> = RefCell::new(None);
+        static TIMER: RefCell<Option<windows::Win32::Foundation::HANDLE>> = const { RefCell::new(None) };
     }
     TIMER.with(|t| {
         let mut slot = t.borrow_mut();
         if slot.is_none() {
             *slot = unsafe {
-                CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS).ok()
+                CreateWaitableTimerExW(
+                    None,
+                    None,
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS,
+                )
+                .ok()
             };
         }
         if let Some(handle) = slot.as_ref() {

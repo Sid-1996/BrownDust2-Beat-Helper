@@ -9,7 +9,10 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 pub fn toggle_automation(s: &Arc<Shared>) {
-    if s.running.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+    if s.running
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
         let s2 = s.clone();
         std::thread::spawn(move || capture::run(s2));
         toast(s, "tooltip_automation_start");
@@ -72,7 +75,13 @@ pub fn safe_exit(s: &Arc<Shared>) {
 
 fn save(s: &Arc<Shared>) {
     if !s.save() {
-        s.toast(s.lang.lock().unwrap().get("tooltip_settings_save_fail").to_string());
+        s.toast(
+            s.lang
+                .lock()
+                .unwrap()
+                .get("tooltip_settings_save_fail")
+                .to_string(),
+        );
     }
 }
 

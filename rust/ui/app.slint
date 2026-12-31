@@ -1,4 +1,4 @@
-import { Button, CheckBox, ComboBox, Slider, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, ScrollView, Slider, VerticalBox, HorizontalBox } from "std-widgets.slint";
 
 // A titled card. Children are laid out vertically below the title.
 component Card inherits Rectangle {
@@ -58,9 +58,11 @@ component InfoLine inherits HorizontalBox {
 export component App inherits Window {
     title: "BrownDust2 Beat Helper";
     preferred-width: 560px;
-    preferred-height: 1080px;
+    // The window has to fit on a 1080p screen (about 1032 px of work area),
+    // so it is much shorter than before and the middle part scrolls.
+    preferred-height: 820px;
     min-width: 500px;
-    min-height: 1040px;
+    min-height: 720px;
     background: #e9eef5;
 
     // --- text (all from lang/*.ini) ---
@@ -95,6 +97,9 @@ export component App inherits Window {
     in property <string> btn-restore;
     in property <string> btn-exit;
     in property <string> footer;
+    // --- diagnostics (also from lang/*.ini) ---
+    in property <string> hotkey-status;
+    in property <string> lang-status;
 
     // --- state ---
     in property <bool> running: false;
@@ -119,7 +124,9 @@ export component App inherits Window {
 
         // --- header banner ---
         Rectangle {
-            height: 64px;
+            // Pinned: the banner must not be squeezed by the scroll area.
+            min-height: 64px;
+            max-height: 64px;
             border-radius: 12px;
             background: #1b2540;
             HorizontalBox {
@@ -172,134 +179,152 @@ export component App inherits Window {
             }
         }
 
-        // --- character cards banner ---
-        Rectangle {
-            height: 92px;
-            border-radius: 10px;
-            background: #bfe9f7;
-            clip: true;
-            Image {
-                source: @image-url("assets/slap-cards.png");
-                width: 100%;
-                height: 100%;
-                image-fit: contain;
-            }
-        }
+        // --- scrollable middle part (buttons and status stay visible) ---
+        ScrollView {
+            vertical-stretch: 1;
+            preferred-height: 320px;
+            min-height: 120px;
+            VerticalLayout {
+                alignment: start;
+                spacing: 8px;
 
-        // --- language ---
-        HorizontalBox {
-            height: 34px;
-            spacing: 10px;
-            Text {
-                text: root.lang-label;
-                color: #1f2a44;
-                font-size: 13px;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                model: root.languages;
-                current-index: root.lang-index;
-                selected(value) => { root.language-changed(self.current-index); }
-            }
-        }
-
-        // --- system requirements ---
-        Card {
-            vertical-stretch: 0;
-            title: root.sys-title;
-            InfoLine { text: root.sys-res; }
-            InfoLine { text: root.sys-diff; }
-            InfoLine { text: root.sys-perm; tint: #1f9d55; }
-        }
-
-        // --- controls ---
-        Card {
-            vertical-stretch: 0;
-            title: root.ctrl-title;
-            InfoLine { text: root.ctrl-f1; tint: #1f9d55; }
-            InfoLine { text: root.ctrl-f3; tint: #1f9d55; }
-            InfoLine { text: root.ctrl-f4; tint: #1f9d55; }
-            InfoLine { text: root.ctrl-f12; tint: #1f9d55; }
-            InfoLine { text: root.ctrl-warn; tint: #d93025; }
-            InfoLine { text: root.ctrl-drag; tint: #8e44ad; }
-        }
-
-        // --- parameters ---
-        Card {
-            vertical-stretch: 0;
-            title: root.param-title;
-            HorizontalBox {
-                height: 34px;
-                spacing: 12px;
-                Text {
-                    text: root.tol-label;
-                    color: #3a4658;
-                    font-size: 13px;
-                    vertical-alignment: center;
-                }
-                Slider {
-                    value: root.tolerance;
-                    minimum: 1;
-                    maximum: 50;
-                    changed(value) => { root.tolerance-changed(Math.round(value)); }
-                }
+                // --- character cards banner ---
                 Rectangle {
-                    width: 46px;
-                    height: 26px;
-                    border-radius: 6px;
-                    background: #eef3fb;
-                    border-color: #c5d2e8;
-                    border-width: 1px;
-                    Text {
-                        text: root.tolerance;
-                        color: #1f2a44;
-                        font-size: 13px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    height: 92px;
+                    border-radius: 10px;
+                    background: #bfe9f7;
+                    clip: true;
+                    Image {
+                        source: @image-url("assets/slap-cards.png");
+                        width: 100%;
+                        height: 100%;
+                        image-fit: contain;
                     }
                 }
-            }
-            Text {
-                text: root.tol-hint;
-                color: #7b8794;
-                font-size: 11px;
-            }
-        }
 
-        // --- per-colour hit detection switches ---
-        Card {
-            vertical-stretch: 0;
-            title: root.detect-title;
-            HorizontalBox {
-                height: 30px;
-                CheckBox {
-                    text: root.blue-label;
-                    checked: root.enable-blue;
-                    toggled => { root.detect-changed("blue", self.checked); }
+                // --- language ---
+                HorizontalBox {
+                    height: 34px;
+                    spacing: 10px;
+                    Text {
+                        text: root.lang-label;
+                        color: #1f2a44;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        model: root.languages;
+                        current-index: root.lang-index;
+                        selected(value) => { root.language-changed(self.current-index); }
+                    }
                 }
-            }
-            HorizontalBox {
-                height: 30px;
-                CheckBox {
-                    text: root.pink-label;
-                    checked: root.enable-pink;
-                    toggled => { root.detect-changed("pink", self.checked); }
+
+                // --- system requirements ---
+                Card {
+                    vertical-stretch: 0;
+                    title: root.sys-title;
+                    InfoLine { text: root.sys-res; }
+                    InfoLine { text: root.sys-diff; }
+                    InfoLine { text: root.sys-perm; tint: #1f9d55; }
                 }
-            }
-            HorizontalBox {
-                height: 30px;
-                CheckBox {
-                    text: root.green-label;
-                    checked: root.enable-green;
-                    toggled => { root.detect-changed("green", self.checked); }
+
+                // --- controls ---
+                Card {
+                    vertical-stretch: 0;
+                    title: root.ctrl-title;
+                    InfoLine { text: root.ctrl-f1; tint: #1f9d55; }
+                    InfoLine { text: root.ctrl-f3; tint: #1f9d55; }
+                    InfoLine { text: root.ctrl-f4; tint: #1f9d55; }
+                    InfoLine { text: root.ctrl-f12; tint: #1f9d55; }
+                    InfoLine { text: root.ctrl-warn; tint: #d93025; }
+                    InfoLine { text: root.ctrl-drag; tint: #8e44ad; }
+                    Text {
+                        text: root.hotkey-status;
+                        color: #7b8794;
+                        font-size: 11px;
+                    }
+                }
+
+                // --- parameters ---
+                Card {
+                    vertical-stretch: 0;
+                    title: root.param-title;
+                    HorizontalBox {
+                        height: 34px;
+                        spacing: 12px;
+                        Text {
+                            text: root.tol-label;
+                            color: #3a4658;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+                        Slider {
+                            value: root.tolerance;
+                            minimum: 1;
+                            maximum: 50;
+                            changed(value) => { root.tolerance-changed(Math.round(value)); }
+                        }
+                        Rectangle {
+                            width: 46px;
+                            height: 26px;
+                            border-radius: 6px;
+                            background: #eef3fb;
+                            border-color: #c5d2e8;
+                            border-width: 1px;
+                            Text {
+                                text: root.tolerance;
+                                color: #1f2a44;
+                                font-size: 13px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    Text {
+                        text: root.tol-hint;
+                        color: #7b8794;
+                        font-size: 11px;
+                    }
+                }
+
+                // --- per-colour hit detection switches ---
+                Card {
+                    vertical-stretch: 0;
+                    title: root.detect-title;
+                    HorizontalBox {
+                        height: 30px;
+                        CheckBox {
+                            text: root.blue-label;
+                            checked: root.enable-blue;
+                            toggled => { root.detect-changed("blue", self.checked); }
+                        }
+                    }
+                    HorizontalBox {
+                        height: 30px;
+                        CheckBox {
+                            text: root.pink-label;
+                            checked: root.enable-pink;
+                            toggled => { root.detect-changed("pink", self.checked); }
+                        }
+                    }
+                    HorizontalBox {
+                        height: 30px;
+                        CheckBox {
+                            text: root.green-label;
+                            checked: root.enable-green;
+                            toggled => { root.detect-changed("green", self.checked); }
+                        }
+                    }
                 }
             }
         }
 
         // --- buttons (2x2 so long English labels never overflow) ---
         VerticalLayout {
+            // Never shrink: the buttons have to stay reachable on a 1080p screen.
+            min-height: 86px;
             spacing: 10px;
             HorizontalBox {
                 height: 38px;
@@ -328,11 +353,10 @@ export component App inherits Window {
             }
         }
 
-        // absorb leftover vertical space so cards keep their natural height
-        Rectangle { vertical-stretch: 1; }
-
         // --- status strip ---
         VerticalLayout {
+            // Never shrink: the status lines have to stay visible.
+            min-height: 56px;
             spacing: 4px;
             Text {
                 text: root.toast;
@@ -341,6 +365,11 @@ export component App inherits Window {
                 min-height: 16px;
                 max-height: 40px;
                 overflow: elide;
+            }
+            Text {
+                text: root.lang-status;
+                color: #8a95a5;
+                font-size: 11px;
             }
             Text {
                 text: root.footer;
