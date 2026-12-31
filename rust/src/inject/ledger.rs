@@ -15,6 +15,7 @@
 //! able to read the held keys without waiting for a mutex a panicking
 //! thread may hold.
 
+use crate::inject::human::HumanKeys;
 use crate::inject::InputInjector;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
@@ -96,16 +97,88 @@ pub struct KeyLedger {
     known: Vec<u16>,
     /// The keys that are down right now.
     held: Held,
+    /// The player layer: the keys a human is physically holding. When
+    /// absent, or when its switch is off, the ledger behaves exactly as it
+    /// did before the collaboration feature.
+    human: Option<Arc<HumanKeys>>,
 }
 
 impl KeyLedger {
-    /// A ledger for the keys this tool may press.
+    /// A ledger for the keys this tool may press, without a player layer.
+    ///
+    /// The running tool uses [`KeyLedger::with_human`]; this constructor is
+    /// kept for the unit tests and embeddings that do not collaborate.
+    #[allow(dead_code)]
     pub fn new(injector: Arc<dyn InputInjector>, known: &[u16]) -> KeyLedger {
+        Self::with_human(injector, known, None)
+    }
+
+    /// A ledger that arbitrates against the player's physical key state.
+    pub fn with_human(
+        injector: Arc<dyn InputInjector>,
+        known: &[u16],
+        human: Option<Arc<HumanKeys>>,
+    ) -> KeyLedger {
         KeyLedger {
             injector,
             known: known.to_vec(),
             held: Held::new(),
+            human,
         }
+    }
+
+    /// The player layer, when collaboration is wired in.
+    pub fn human(&self) -> Option<&Arc<HumanKeys>> {
+        self.human.as_ref()
+    }
+
+    /// Whether the player is physically holding `vk` and the arbitration is
+    /// switched on.
+    fn physically_held(&self, vk: u16) -> bool {
+        self.human
+            .as_ref()
+            .is_some_and(|human| human.is_enabled() && human.is_down(vk))
+    }
+
+    /// Whether the collaboration arbitration is active at all.
+    pub fn collaboration_active(&self) -> bool {
+        self.human.as_ref().is_some_and(|human| human.is_enabled())
+    }
+
+    /// Whether the player is physically holding `vk` with arbitration on.
+    pub fn player_down(&self, vk: u16) -> bool {
+        self.physically_held(vk)
+    }
+
+    /// Count one blue tap that collided with a physical hold.
+    pub fn note_tap_collision(&self) {
+        if let Some(human) = &self.human {
+            human.note_collision();
+        }
+    }
+
+    /// The keys the player is physically holding right now.
+    pub fn human_held(&self) -> Vec<u16> {
+        self.human
+            .as_ref()
+            .map(|human| human.held_keys())
+            .unwrap_or_default()
+    }
+
+    /// How many tool releases were suppressed by the arbitration.
+    pub fn suppressed_count(&self) -> u64 {
+        self.human
+            .as_ref()
+            .map(|human| human.suppressed_count())
+            .unwrap_or(0)
+    }
+
+    /// How many taps collided with a physical hold.
+    pub fn collision_count(&self) -> u64 {
+        self.human
+            .as_ref()
+            .map(|human| human.collision_count())
+            .unwrap_or(0)
     }
 
     /// Press a key. This is the only way a key goes down.
@@ -118,10 +191,39 @@ impl KeyLedger {
     }
 
     /// Release a key. This is the only way a key comes up again.
+    ///
+    /// While the player physically holds the same key, the injected up is
+    /// withheld: it would cut the player's hold. The tool's own claim is
+    /// dropped anyway, and the player's physical release ends the key.
     pub fn release(&self, vk: u16) -> bool {
+        if self.physically_held(vk) {
+            self.held.release(vk);
+            if let Some(human) = &self.human {
+                human.note_suppressed();
+            }
+            // Not an injection failure: the up was withheld on purpose.
+            return true;
+        }
         let ok = self.injector.key_up(vk);
         self.held.release(vk);
         ok
+    }
+
+    /// Release a key without arbitration.
+    ///
+    /// The tap hand-off pulse needs a real up even while the player holds
+    /// the key, so the game sees a fresh up/down edge.
+    pub fn release_forced(&self, vk: u16) -> bool {
+        let ok = self.injector.key_up(vk);
+        self.held.release(vk);
+        ok
+    }
+
+    /// Forget the tool's claim on a key the player just released
+    /// physically. The physical up already moved the merged key state, so
+    /// a stale tool claim must not linger in the diagnostics.
+    pub fn note_physical_up(&self, vk: u16) {
+        self.held.release(vk);
     }
 
     /// Press and release a key as one action.
@@ -134,8 +236,10 @@ impl KeyLedger {
     /// The single release path: let go of every key this tool may hold.
     ///
     /// Every ending of the tool calls this — the normal stop, the error
-    /// stop, the DXGI interruption, the panic. It returns how many keys
-    /// were released.
+    /// stop, the DXGI interruption, the panic. Keys the player physically
+    /// holds are left alone (their physical release ends them); every
+    /// other known key is sent up, so a stuck injected key cannot survive.
+    /// It returns how many ups were actually sent successfully.
     pub fn release_all(&self) -> usize {
         let mut released = 0;
         let mut seen: Vec<u16> = Vec::new();
@@ -145,6 +249,14 @@ impl KeyLedger {
                 continue;
             }
             seen.push(*vk);
+            if self.physically_held(*vk) {
+                // The player owns this key right now: do not cut their
+                // hold. The claim is cleared with the rest below.
+                if let Some(human) = &self.human {
+                    human.note_suppressed();
+                }
+                continue;
+            }
             if self.injector.key_up(*vk) {
                 released += 1;
             }
@@ -356,5 +468,109 @@ mod tests {
             assert_eq!(ledger.held(), vec![VK_LEFT_TAP]);
         }
         assert!(mock.ups_of(VK_LEFT_TAP) >= 1, "Z must come up");
+    }
+
+    fn human_ledger(mock: Arc<Mock>, human: Arc<HumanKeys>) -> Arc<KeyLedger> {
+        Arc::new(KeyLedger::with_human(
+            mock,
+            &[VK_LEFT_TAP, VK_RIGHT_TAP, VK_LEFT_ALT, VK_RIGHT_ALT],
+            Some(human),
+        ))
+    }
+
+    #[test]
+    fn release_withholds_the_up_while_the_player_holds_the_key() {
+        let mock = Arc::new(Mock::default());
+        let human = Arc::new(HumanKeys::new(true));
+        let ledger = human_ledger(mock.clone(), human.clone());
+        human.record(VK_LEFT_TAP, true);
+        ledger.press(VK_LEFT_TAP);
+
+        assert!(ledger.release(VK_LEFT_TAP), "withheld up is not a failure");
+        assert_eq!(
+            mock.ups_of(VK_LEFT_TAP),
+            0,
+            "no injected up may cut the player"
+        );
+        assert!(ledger.held().is_empty(), "the tool claim is still dropped");
+        assert_eq!(human.suppressed_count(), 1);
+    }
+
+    #[test]
+    fn release_still_sends_the_up_of_a_key_the_player_does_not_hold() {
+        let mock = Arc::new(Mock::default());
+        let human = Arc::new(HumanKeys::new(true));
+        let ledger = human_ledger(mock.clone(), human.clone());
+        // The player holds Z, but the tool releases "/".
+        human.record(VK_LEFT_TAP, true);
+        ledger.press(VK_RIGHT_TAP);
+
+        ledger.release(VK_RIGHT_TAP);
+        assert_eq!(mock.ups_of(VK_RIGHT_TAP), 1);
+        assert_eq!(mock.ups_of(VK_LEFT_TAP), 0);
+    }
+
+    #[test]
+    fn release_all_skips_only_the_player_held_keys() {
+        let mock = Arc::new(Mock::default());
+        let human = Arc::new(HumanKeys::new(true));
+        let ledger = human_ledger(mock.clone(), human.clone());
+        human.record(VK_LEFT_TAP, true);
+        ledger.press(VK_LEFT_TAP);
+        ledger.press(VK_RIGHT_TAP);
+
+        ledger.release_all();
+        assert_eq!(mock.ups_of(VK_LEFT_TAP), 0, "the player's Z survives");
+        assert!(mock.ups_of(VK_RIGHT_TAP) >= 1, "the tool's / is released");
+        assert!(ledger.held().is_empty());
+    }
+
+    #[test]
+    fn a_disabled_human_layer_restores_the_legacy_release() {
+        let mock = Arc::new(Mock::default());
+        let human = Arc::new(HumanKeys::new(false));
+        let ledger = human_ledger(mock.clone(), human.clone());
+        human.record(VK_LEFT_TAP, true);
+        ledger.press(VK_LEFT_TAP);
+
+        ledger.release(VK_LEFT_TAP);
+        assert_eq!(
+            mock.ups_of(VK_LEFT_TAP),
+            1,
+            "arbitration off: the up goes out"
+        );
+        assert_eq!(human.suppressed_count(), 0);
+    }
+
+    #[test]
+    fn note_physical_up_clears_a_stale_tool_claim() {
+        let mock = Arc::new(Mock::default());
+        let human = Arc::new(HumanKeys::new(true));
+        let ledger = human_ledger(mock, human);
+        ledger.press(VK_LEFT_TAP);
+        assert_eq!(ledger.held(), vec![VK_LEFT_TAP]);
+
+        ledger.note_physical_up(VK_LEFT_TAP);
+        assert!(ledger.held().is_empty());
+    }
+
+    #[test]
+    fn release_forced_sends_the_up_even_while_the_player_holds() {
+        let mock = Arc::new(Mock::default());
+        let human = Arc::new(HumanKeys::new(true));
+        let ledger = human_ledger(mock.clone(), human.clone());
+        human.record(VK_LEFT_TAP, true);
+
+        assert!(ledger.release_forced(VK_LEFT_TAP));
+        assert_eq!(
+            mock.ups_of(VK_LEFT_TAP),
+            1,
+            "the pulse needs a real up edge"
+        );
+        assert_eq!(
+            human.suppressed_count(),
+            0,
+            "forced releases are not counted"
+        );
     }
 }

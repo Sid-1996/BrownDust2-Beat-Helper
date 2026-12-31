@@ -30,7 +30,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT,
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -274,14 +274,113 @@ unsafe fn thread_main(platform: Arc<Platform>, actions: Arc<Actions>) {
         }
     }
 
+    // The low-level keyboard hook is the player layer of the human/tool
+    // collaboration: it only observes physical key transitions (injected
+    // events are filtered inside the callback) and never swallows a key.
+    // A failure degrades to the pre-collaboration behaviour.
+    let keyboard_hook = install_keyboard_hook(&actions, hinst);
+    // Seed only with a live hook: without event updates a seeded key could
+    // stay "down" forever and wrongly suppress its releases.
+    if keyboard_hook.is_some() {
+        seed_physical_keys(&actions);
+    }
+
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, None, 0, 0).as_bool() {
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if let Some(hook) = keyboard_hook {
+        let _ = UnhookWindowsHookEx(hook);
+    }
     for id in 1..=hotkey_actions.len() {
         let _ = UnregisterHotKey(hwnd, id as i32);
     }
+}
+
+/// Install the observing low-level keyboard hook.
+///
+/// Returns `None` when Windows refuses the hook; collaboration then falls
+/// back to the legacy behaviour (the ledger sees no physical state).
+unsafe fn install_keyboard_hook(actions: &Arc<Actions>, hinst: HINSTANCE) -> Option<HHOOK> {
+    // Low-level hooks do not inject a DLL, but Windows still wants the
+    // module handle that contains the hook procedure (the running exe).
+    match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), hinst, 0) {
+        Ok(hook) => Some(hook),
+        Err(e) => {
+            actions.diag.publish(Event::error(
+                format!("the keyboard observer hook could not be installed: {e}"),
+                String::new(),
+                "keyboard_hook_failed",
+            ));
+            None
+        }
+    }
+}
+
+/// Seed the physical key state from the asynchronous key state.
+///
+/// The startup `release_all` has already swept stale injected keys before
+/// the platform thread starts, so a key reported down here is a real
+/// physical hold. The hook keeps the state current afterwards.
+fn seed_physical_keys(actions: &Actions) {
+    let Some(human) = actions.ledger.human() else {
+        return;
+    };
+    let tracked: Vec<u16> = human.tracked_keys().to_vec();
+    let keys: Vec<u16> = if tracked.is_empty() {
+        (0..256u16).collect()
+    } else {
+        tracked
+    };
+    for vk in keys {
+        let state = unsafe { GetAsyncKeyState(vk as i32) };
+        if (state as u16 & 0x8000) != 0 {
+            human.seed(vk, true);
+        }
+    }
+}
+
+/// The low-level keyboard hook callback.
+///
+/// It must stay O(1), never block and always call `CallNextHookEx`: the
+/// tool observes the keyboard for the collaboration arbitration but never
+/// consumes a key.
+unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            observe_keyboard_event(wparam, lparam);
+        }));
+    }
+    unsafe { CallNextHookEx(HHOOK::default(), code, wparam, lparam) }
+}
+
+/// Record one physical key transition into the player layer.
+unsafe fn observe_keyboard_event(wparam: WPARAM, lparam: LPARAM) {
+    let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+    // Events the tool itself injected carry this flag: they must not be
+    // mistaken for the player pressing a key.
+    if (kb.flags.0 & LLKHF_INJECTED.0) != 0 {
+        return;
+    }
+    let is_down = match wparam.0 as u32 {
+        WM_KEYDOWN | WM_SYSKEYDOWN => true,
+        WM_KEYUP | WM_SYSKEYUP => false,
+        _ => return,
+    };
+    let vk = kb.vkCode as u16;
+    let _ = with_actions(|a| {
+        let Some(human) = a.ledger.human() else {
+            return;
+        };
+        human.record(vk, is_down);
+        if !is_down {
+            // The physical up already moved the merged key state; drop a
+            // stale tool claim for the same key so the diagnostics and the
+            // next arbitration start from the truth.
+            a.ledger.note_physical_up(vk);
+        }
+    });
 }
 
 /// The window procedure of the message window.

@@ -91,6 +91,8 @@ export component App inherits Window {
     in property <string> blue-label;
     in property <string> pink-label;
     in property <string> green-label;
+    in property <string> collaboration-label;
+    in property <string> collaboration-hint;
     in property <string> btn-start;
     in property <string> btn-stop;
     in property <string> btn-overlay;
@@ -118,6 +120,7 @@ export component App inherits Window {
     in-out property <bool> enable-blue: true;
     in-out property <bool> enable-pink: true;
     in-out property <bool> enable-green: true;
+    in-out property <bool> enable-collaboration: true;
     in-out property <bool> enable-hotkey-overlay: true;
     in-out property <bool> enable-hotkey-automation: true;
     in-out property <bool> enable-hotkey-restore: true;
@@ -132,6 +135,7 @@ export component App inherits Window {
     callback language-changed(int);
     callback tolerance-changed(int);
     callback detect-changed(string, bool);
+    callback collaboration-changed(bool);
     callback copy-diagnostics();
     callback hotkey-toggled(string, bool);
     callback restart-as-admin();
@@ -408,6 +412,20 @@ export component App inherits Window {
                             checked: root.enable-green;
                             toggled => { root.detect-changed("green", self.checked); }
                         }
+                    }
+                    HorizontalBox {
+                        height: 30px;
+                        CheckBox {
+                            text: root.collaboration-label;
+                            checked: root.enable-collaboration;
+                            toggled => { root.collaboration-changed(self.checked); }
+                        }
+                    }
+                    Text {
+                        text: root.collaboration-hint;
+                        color: #7b8794;
+                        font-size: 11px;
+                        wrap: word-wrap;
                     }
                 }
             }

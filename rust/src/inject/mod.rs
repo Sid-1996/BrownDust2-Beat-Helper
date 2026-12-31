@@ -4,6 +4,7 @@
 //! the `KeyLedger`. Everything else in the tool asks the ledger, so the
 //! bookkeeping of "which key is down" lives in one place only.
 
+pub mod human;
 pub mod ledger;
 pub mod sendinput;
 

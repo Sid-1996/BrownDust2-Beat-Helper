@@ -44,6 +44,8 @@ pub fn apply_texts(ui: &App, lang: &LangStore, settings: &SettingsService) {
     ui.set_blue_label(t("enable_blue"));
     ui.set_pink_label(t("enable_pink"));
     ui.set_green_label(t("enable_green"));
+    ui.set_collaboration_label(t("enable_collaboration"));
+    ui.set_collaboration_hint(t("collaboration_hint"));
     ui.set_btn_start(t("btn_start"));
     ui.set_btn_stop(t("btn_stop"));
     ui.set_btn_overlay(t("btn_overlay"));
@@ -93,6 +95,7 @@ pub fn sync(ui: &App, snapshot: &UiSnapshot, settings: &SettingsService, lang: &
     ui.set_enable_blue(enabled.blue);
     ui.set_enable_pink(enabled.pink);
     ui.set_enable_green(enabled.green);
+    ui.set_enable_collaboration(settings_now.global.collaboration.enabled);
     for action in HotkeyAction::ALL {
         let on = settings_now
             .hotkey(action)
@@ -136,15 +139,34 @@ pub fn update_diagnostics(
     let health = diag.health();
     let events = diag.events(12);
     let held = ledger.held();
-    let held_text = if held.is_empty() {
-        lang.get("report_none").to_string()
-    } else {
-        held.iter()
+    let human_held = ledger.human_held();
+    let key_list = |keys: &[u16]| {
+        keys.iter()
             .map(|vk| format!("0x{vk:02X}"))
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let health_text = format!(
+    let held_text = if held.is_empty() && human_held.is_empty() {
+        lang.get("report_none").to_string()
+    } else {
+        let mut parts: Vec<String> = Vec::new();
+        if !held.is_empty() {
+            parts.push(format!(
+                "{} {}",
+                lang.get("diagnostics_held_tool"),
+                key_list(&held)
+            ));
+        }
+        if !human_held.is_empty() {
+            parts.push(format!(
+                "{} {}",
+                lang.get("diagnostics_held_player"),
+                key_list(&human_held)
+            ));
+        }
+        parts.join(" · ")
+    };
+    let mut health_text = format!(
         "{}: {} · {}: {} · {}: {} · {}: {}",
         lang.get("diagnostics_capture"),
         lang.get(if health.capture_ok {
@@ -159,6 +181,14 @@ pub fn update_diagnostics(
         lang.get("diagnostics_held_keys"),
         held_text,
     );
+    if ledger.collaboration_active() {
+        health_text.push_str(&format!(
+            " · {}: {}/{}",
+            lang.get("diagnostics_collab"),
+            ledger.suppressed_count(),
+            ledger.collision_count()
+        ));
+    }
     let mut lines: Vec<String> = Vec::new();
     if let Some(error) = &snapshot.last_error {
         lines.push(format!("⚠ {error}"));
@@ -201,6 +231,10 @@ pub fn build_report(
         inject_failures: health.inject_failures,
         hits: health.hits,
         held_keys: ledger.held(),
+        human_held_keys: ledger.human_held(),
+        collab_enabled: ledger.collaboration_active(),
+        collab_suppressed: ledger.suppressed_count(),
+        collab_collisions: ledger.collision_count(),
         profile: profile_line(settings, &lg),
         events: diag.events(20),
         log_path: diag

@@ -33,6 +33,7 @@
 - **原生拖曳縮放偵測框 (F3)** — 中心拖移、四角四邊縮放、外部點擊不誤觸，無需管理員權限
 - **DXGI Desktop Duplication 高速偵測** — 子毫秒級畫面擷取，延遲遠低於傳統 PixelSearch
 - **三色偵測獨立開關** — 藍色單擊、粉紅長按、綠色持續按壓可單獨啟停，配合手動協作
+- **人機協作（不打斷手動按鍵）** — 工具即時辨識你實體按著的鍵，不自動送出會砍斷 Hold 的 key-up；同側藍色音符會等你放開交接，或補發一次按壓邊緣確保命中
 - **綠色 Hold 優化** — 同側優先釋放、50 ms 寬限期吸收閃爍、新偵測階段自動釋放殘留按鍵
 - **連擊模式** — 黑色標記觸發 Z / 交替點擊，最長 80 次
 - **型別化 TOML 設定檔** — 設定存在 `%LOCALAPPDATA%\BrownDust2-Beat-Helper\settings.toml`，可手動編輯；舊版 AHK 已淘汰，其數值已一次性帶入
@@ -70,7 +71,30 @@
 ### 🎛️ 參數面板
 - **顏色容錯率 (1–50)** — 像素級容差，預設 10
 - **打擊偵測開關** — 三個獨立 checkbox：藍色單擊、紅色長按、綠色持續按壓
+- **人機協作開關** — 「人機協作（不打斷手動按鍵）」checkbox，預設開啟
 - **語言切換** — 繁體中文 / English
+
+### 🤝 人機協作模式（手動 Hold 綠色 + 工具打其他色）
+
+適用情境：**關閉綠色偵測，綠色 Hold 由你手動按，工具負責藍色單擊、粉紅長按與黑色連擊。**
+
+- **不砍你的 Hold**：工具用低階鍵盤鉤子（`WH_KEYBOARD_LL`，只觀察、不攔截）掌握你實體按著的鍵，並過濾工具自己注入的事件。你按著的鍵，工具的 key-up、停止（F4）、安全退出（F12）、畫面中斷的全鍵釋放都會自動跳過，由你實體放開來收尾。
+- **同側藍色不漏接**：同一側音符是依序緊湊交接、不會真正同時。工具要 tap 藍色時若你還按著同顆鍵，預設 `wait_pulse` 策略會：
+  1. 先等你放開（預設 `handoff_wait_ms = 25`，可在 TOML 調整，等待可被停止即時中斷），偵測到實體放開後送一顆乾淨的 tap；
+  2. 若等到上限你仍按著，改送 `up → down` 邊緣脈衝，讓遊戲收到全新的按下邊緣來命中藍色，最後保持按下狀態，由你放開收尾。
+- **粉紅長按自然合鍵**：你按著的鍵會被保留，工具只需補上同側另一顆鍵，遊戲看到的就是雙鍵長按。
+- **黑色連擊不變**：你沒碰鍵時，注入的事件序列與舊版完全相同（有回歸測試把關）；若在連擊途中搶按同一顆鍵，工具會讓位給你，該鍵的高頻交替會失效——這是「高頻交替」與「人手 Hold」共用單一鍵盤狀態的先天限制，實務上連擊段與 Hold 段通常不重疊。
+- **診斷看得見**：診斷面板的「目前按住的鍵」會分開顯示**工具**與**玩家**按住的鍵，並顯示「擋下釋放 / 藍色交接」計數；複製的診斷摘要也含這些資訊。
+- **進階設定（TOML）**：
+  ```toml
+  [global.collaboration]
+  enabled = true          # 人機協作總開關（等同介面 checkbox）
+  tap_policy = "wait_pulse" # wait_pulse（預設）| down_only | legacy
+  handoff_wait_ms = 25      # 藍色交接等待上限（0–500）
+  ```
+  - `down_only`：你按著時只補一發 down、完全不送 up，零截斷風險，但依賴遊戲把重複 make 視為打擊。
+  - `legacy`：完全舊行為，tap 的 up 強制送出（可能砍斷你的 Hold）。
+- **先天限制**：Windows 把實體鍵與注入事件合併成單一鍵盤狀態，同一顆鍵在同一瞬間不可能同時是「你的 Hold」和「工具的獨立 Tap」。本功能做的是**交接仲裁**，不是作業系統層級的兩條獨立輸入通道。
 
 ### 📥 下載
 - **建議**：下載 Zip 解壓縮後使用  
@@ -78,6 +102,12 @@
 - 原始碼：[rust/](rust/) 資料夾
 
 ### 🔄 更新日誌
+
+#### Unreleased（開發中）— 人機協作
+- 🤝 **人機協作仲裁**：新增 `WH_KEYBOARD_LL` 實體鍵感知（過濾 injected 事件），玩家按著的鍵不會被工具的 key-up、停止、退出或畫面中斷釋放砍斷
+- 🔵 **同側藍色交接**：tap 遇到玩家仍按著同鍵時，可取消的短暫等待後乾淨 tap，逾時則以 `up→down` 邊緣脈衝確保命中；另有 `down_only` / `legacy` 策略
+- ⚙️ 新增 `[global.collaboration]` TOML 設定（`enabled` / `tap_policy` / `handoff_wait_ms`），介面新增協作開關，診斷區分工具／玩家按住鍵與仲裁計數
+- 🧪 新增 HumanKeys、Ledger 仲裁與 Tap 交接的單元測試；玩家未碰鍵時注入序列與舊版完全相同
 
 #### v1.0.3 (2026-12-30) — **首個 Rust/Slint 版本，完全取代 AHK**
 - ✅ **原生視窗拖拽縮放**：中心拖移、四角四邊縮放、外部點擊不誤觸
@@ -109,6 +139,7 @@ Features native drag-resize detection overlays, DXGI high-speed color detection,
 - **Native Drag-Resize Detection Boxes (F3)** — Centre drag, 4-corner/4-edge resize, outside clicks ignored; no admin required
 - **DXGI Desktop Duplication High-Speed Detection** — Sub-millisecond frame capture, far lower latency than legacy PixelSearch
 - **Per-Color Detection Toggles** — Blue tap, Pink long-press, Green hold can be enabled/disabled independently for manual collaboration
+- **Human/Tool Collaboration (never cuts your manual presses)** — The tool tracks the keys you physically hold and withholds the key-ups that would break your hold; a same-side blue tap waits for your hand-off or sends a fresh press edge to stay on beat
 - **Green Hold Optimization** — Same-side-only release, 50 ms grace period absorbs flicker, new detection session auto-releases stuck keys
 - **Rapid Hit Mode** — Black marker triggers alternating Z / every 10 ms up to 80 hits
 - **Typed TOML Settings File** — lives in `%LOCALAPPDATA%\BrownDust2-Beat-Helper\settings.toml` and is hand editable; the old AHK build is retired and its values were carried over once
@@ -146,7 +177,30 @@ Features native drag-resize detection overlays, DXGI high-speed color detection,
 ### 🎛️ Parameters Panel
 - **Color Tolerance (1–50)** — Per-pixel tolerance, default 10
 - **Hit Detection Toggles** — Three independent checkboxes: Blue tap, Pink long-press, Green hold
+- **Collaboration Toggle** — "Human/tool collaboration" checkbox, on by default
 - **Language** — Traditional Chinese / English
+
+### 🤝 Human/Tool Collaboration (manual green holds + automated other colors)
+
+For the workflow where **green detection is off, you play the green holds by hand, and the tool handles blue taps, pink long-presses and black rapid markers.**
+
+- **Your holds are never cut**: an observing low-level keyboard hook (`WH_KEYBOARD_LL`, observe-only, never swallows keys) tracks the keys you physically press and filters out the tool's own injected events. For any key you are holding, the tool withholds its key-ups, the F4 stop, the F12 safe-exit release and the capture-interruption release; your physical key-up ends the hold.
+- **Same-side blue notes are not missed**: notes on one lane arrive as tight sequential hand-offs, never truly simultaneous. When a blue tap is due while you still hold the same key, the default `wait_pulse` policy:
+  1. waits briefly for your release (`handoff_wait_ms = 25` by default, TOML-tunable, and the wait is cut short by a stop), then sends a clean tap once the physical release is seen;
+  2. if you are still holding at the deadline, sends an `up → down` edge pulse so the game receives a fresh press edge for the blue hit, leaving the key down for your physical release.
+- **Pink long-presses become a natural chord**: the key you hold is preserved and the tool only adds the partner key, so the game sees the two-key long press.
+- **Rapid mode is unchanged**: when you are not touching the keys, the injected sequence is byte-identical to the old build (guarded by regression tests). If you grab a rapid key mid-burst, the tool yields and that key's high-frequency alternation stops — an inherent limit of sharing one merged keyboard state; rapid sections and hold sections normally do not overlap.
+- **Visible in diagnostics**: the "keys held" line now lists **Tool** and **Player** keys separately plus withheld-release / tap-hand-off counters; the copied diagnostic summary contains the same data.
+- **Advanced settings (TOML)**:
+  ```toml
+  [global.collaboration]
+  enabled = true            # master switch (same as the UI checkbox)
+  tap_policy = "wait_pulse" # wait_pulse (default) | down_only | legacy
+  handoff_wait_ms = 25      # blue hand-off wait cap (0–500)
+  ```
+  - `down_only`: while you hold, inject one extra down and never an up — zero cut risk, but the game must treat the repeated make as the hit.
+  - `legacy`: the pre-collaboration behaviour; the tap's up is forced through (it may cut your hold).
+- **Inherent limit**: Windows merges physical and injected events into one keyboard state, so the same key cannot simultaneously be "your hold" and "the tool's independent tap" at the same instant. This feature is **hand-off arbitration**, not two independent OS input channels.
 
 ### 📥 Download
 - **Recommended**: Download Zip, extract, run  
@@ -154,6 +208,12 @@ Features native drag-resize detection overlays, DXGI high-speed color detection,
 - Source code: [`rust/`](rust/) folder
 
 ### 🔄 Changelog
+
+#### Unreleased — Human/tool collaboration
+- 🤝 **Collaboration arbitration**: a `WH_KEYBOARD_LL` physical-key observer (injected events filtered) ensures keys you hold are not cut by tool key-ups, stop, exit or capture-interruption releases
+- 🔵 **Same-side blue hand-off**: a tap colliding with a physical hold waits (stop-aware) for a clean release-tap, then falls back to an `up→down` edge pulse; `down_only` / `legacy` policies available
+- ⚙️ New `[global.collaboration]` TOML section (`enabled` / `tap_policy` / `handoff_wait_ms`), a UI checkbox, and tool-vs-player held keys plus arbitration counters in diagnostics
+- 🧪 New unit tests for HumanKeys, ledger arbitration and tap hand-off; the injected sequence is identical to the old build when the player is not touching the keys
 
 #### v1.0.3 (2026-12-30) — **First Rust/Slint release, fully replaces AHK**
 - ✅ Native drag-resize overlays: centre drag, 4-corner/4-edge resize, outside clicks ignored

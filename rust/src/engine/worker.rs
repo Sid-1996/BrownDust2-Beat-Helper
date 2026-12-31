@@ -16,7 +16,7 @@ use crate::capture::fixture::{FixtureSource, Recorder};
 use crate::capture::FrameSource;
 use crate::core::decision::{Decision, Event};
 use crate::core::detect::detect;
-use crate::core::profile::{PixelRegions, RuntimeProfile};
+use crate::core::profile::{Collaboration, PixelRegions, RuntimeProfile, TapCollisionPolicy};
 use crate::core::types::{Action, Frame};
 use crate::diagnostics::Diagnostics;
 use crate::engine::cancel::Cancellation;
@@ -345,7 +345,7 @@ impl Worker {
             self.decision
                 .step(event, &profile, self.started.elapsed().as_micros() as u64);
         if let Some(executor) = self.executor.as_mut() {
-            executor.execute(&actions);
+            executor.execute(&actions, profile.collaboration);
         }
     }
 
@@ -478,7 +478,11 @@ impl Executor {
     }
 
     /// Perform the actions in order.
-    pub fn execute(&mut self, actions: &[Action]) {
+    ///
+    /// `collaboration` is the policy of the current profile: it only
+    /// changes how a `Tap` behaves when the player physically holds the
+    /// same key. Every other action goes through the ledger unchanged.
+    pub fn execute(&mut self, actions: &[Action], collaboration: Collaboration) {
         for action in actions {
             // A stop is noticed between two actions, so a rapid sequence
             // does not run to the end after the user switched the
@@ -502,7 +506,7 @@ impl Executor {
                 }
                 Action::Tap(vk) => {
                     self.last_key = Some(vk);
-                    let ok = self.ledger.tap(vk);
+                    let ok = self.perform_tap(vk, collaboration);
                     self.record(ok);
                 }
                 Action::Sleep(ms) => {
@@ -523,6 +527,76 @@ impl Executor {
                     }
                     self.hit_ok = true;
                 }
+            }
+        }
+    }
+
+    /// Perform a blue tap, arbitrating with the player's physical hold.
+    ///
+    /// When the player is not holding the key (the normal full-auto case),
+    /// this is the legacy down+up with an identical event sequence. Only a
+    /// tap that collides with a physical hold uses the hand-off policy:
+    ///
+    /// * `WaitPulse` waits briefly for the physical release, then taps
+    ///   cleanly; if the hold outlasts the wait it pulses up/down so the
+    ///   game receives a fresh press edge;
+    /// * `DownOnly` sends one extra down and withholds the up, never
+    ///   cutting the player's hold;
+    /// * `Legacy` always sends the ordinary tap.
+    fn perform_tap(&mut self, vk: u16, collaboration: Collaboration) -> bool {
+        // `player_down` already honours the ledger's runtime switch.
+        let colliding = collaboration.enabled && self.ledger.player_down(vk);
+        if !colliding {
+            // The player is not holding the key (or collaboration is off):
+            // the ordinary tap has the exact legacy event sequence.
+            return self.ledger.tap(vk);
+        }
+        self.ledger.note_tap_collision();
+        match collaboration.tap_policy {
+            TapCollisionPolicy::Legacy => {
+                // The pre-collaboration behaviour: the tap owns the key, so
+                // its up is forced through even while the player holds it.
+                let down = self.ledger.press(vk);
+                let up = self.ledger.release_forced(vk);
+                down && up
+            }
+            TapCollisionPolicy::DownOnly => {
+                // The release is withheld by the ledger because the player
+                // still holds the key: net event is one injected down.
+                let down = self.ledger.press(vk);
+                let up = self.ledger.release(vk);
+                down && up
+            }
+            TapCollisionPolicy::WaitPulse => {
+                let wait_ms = collaboration.handoff_wait_ms;
+                let deadline = Instant::now() + Duration::from_millis(wait_ms);
+                // Poll in short slices so a stop cuts the wait at once.
+                while self.ledger.player_down(vk) && Instant::now() < deadline {
+                    if self.cancel.is_cancelled() {
+                        // A stop, not a failed injection: report success so
+                        // the failure counter / admin prompt are not tripped.
+                        return true;
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    self.cancel.sleep(remaining.min(Duration::from_millis(2)));
+                }
+                if !self.ledger.player_down(vk) {
+                    // Clean hand-off: the player released within the wait,
+                    // so an ordinary tap lands on the fresh key state.
+                    return self.ledger.tap(vk);
+                }
+                // The player still holds at the deadline. Force an up edge
+                // (the pulse reset), then a down edge the game can hit. The
+                // matching release is suppressed by the arbitration, so the
+                // net injected sequence is up, down; the player's physical
+                // release ends the key afterwards.
+                let up = self.ledger.release_forced(vk);
+                let down = self.ledger.press(vk);
+                let release = self.ledger.release(vk);
+                up && down && release
             }
         }
     }
@@ -585,6 +659,7 @@ mod tests {
     use crate::core::profile::{CANONICAL_KEYS, VK_LEFT_TAP, VK_RIGHT_TAP};
     use crate::core::types::Frame;
     use crate::engine::Engine;
+    use crate::inject::human::HumanKeys;
     use crate::inject::InputInjector;
     use std::sync::mpsc;
     use std::sync::Mutex;
@@ -604,6 +679,14 @@ mod tests {
                 .iter()
                 .filter(|(k, down)| *k == vk && !*down)
                 .count()
+        }
+
+        /// Every injected event in order: `(vk, is_up)`.
+        fn events(&self) -> Vec<(u16, bool)> {
+            self.events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
         }
     }
 
@@ -809,7 +892,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
             thread_cancel.cancel();
         });
-        executor.execute(&actions);
+        executor.execute(&actions, Collaboration::default());
         handle.join().expect("the stopper must not panic");
 
         assert!(
@@ -845,5 +928,137 @@ mod tests {
         assert!(matches!(started, EngineEvent::Status { running: true, .. }));
         tx.send(Command::Quit).expect("the command must arrive");
         handle.join().expect("the worker must end");
+    }
+
+    /// Build an executor whose ledger arbitrates against `human`.
+    fn tap_harness(human: Arc<HumanKeys>) -> (Executor, Arc<Mock>, Arc<Cancellation>) {
+        let mock = Arc::new(Mock::default());
+        let ledger = Arc::new(KeyLedger::with_human(
+            mock.clone(),
+            &CANONICAL_KEYS,
+            Some(human),
+        ));
+        let cancel = Arc::new(Cancellation::new());
+        let diag = Arc::new(Diagnostics::new());
+        let executor = Executor::new(ledger, cancel.clone(), diag, lang_store());
+        (executor, mock, cancel)
+    }
+
+    #[test]
+    fn tap_without_a_player_hold_is_the_legacy_down_up() {
+        let human = Arc::new(HumanKeys::new(true));
+        let (mut executor, mock, _cancel) = tap_harness(human);
+        executor.execute(&[Action::Tap(VK_LEFT_TAP)], Collaboration::default());
+        assert_eq!(
+            mock.events(),
+            vec![(VK_LEFT_TAP, false), (VK_LEFT_TAP, true)],
+            "with no physical hold the sequence must be byte-identical to the legacy tap"
+        );
+    }
+
+    #[test]
+    fn tap_waits_for_the_physical_release_and_taps_cleanly() {
+        let human = Arc::new(HumanKeys::new(true));
+        human.record(VK_LEFT_TAP, true);
+        let (mut executor, mock, _cancel) = tap_harness(human.clone());
+        let releaser = human.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            releaser.record(VK_LEFT_TAP, false);
+        });
+        let mut policy = Collaboration::default();
+        policy.handoff_wait_ms = 200;
+        let start = Instant::now();
+        executor.execute(&[Action::Tap(VK_LEFT_TAP)], policy);
+        thread.join().expect("the releaser must not panic");
+        assert!(start.elapsed() >= Duration::from_millis(5));
+        assert_eq!(
+            mock.events(),
+            vec![(VK_LEFT_TAP, false), (VK_LEFT_TAP, true)],
+            "after the hand-off a clean tap lands"
+        );
+    }
+
+    #[test]
+    fn tap_pulses_a_fresh_edge_when_the_player_keeps_holding() {
+        let human = Arc::new(HumanKeys::new(true));
+        human.record(VK_LEFT_TAP, true);
+        let (mut executor, mock, _cancel) = tap_harness(human);
+        let mut policy = Collaboration::default();
+        policy.handoff_wait_ms = 6;
+        executor.execute(&[Action::Tap(VK_LEFT_TAP)], policy);
+        assert_eq!(
+            mock.events(),
+            vec![(VK_LEFT_TAP, true), (VK_LEFT_TAP, false)],
+            "the pulse is forced up then down; the trailing up stays suppressed"
+        );
+    }
+
+    #[test]
+    fn tap_down_only_sends_one_extra_down() {
+        let human = Arc::new(HumanKeys::new(true));
+        human.record(VK_LEFT_TAP, true);
+        let (mut executor, mock, _cancel) = tap_harness(human);
+        let policy = Collaboration {
+            enabled: true,
+            tap_policy: TapCollisionPolicy::DownOnly,
+            handoff_wait_ms: 0,
+        };
+        executor.execute(&[Action::Tap(VK_LEFT_TAP)], policy);
+        assert_eq!(mock.events(), vec![(VK_LEFT_TAP, false)]);
+    }
+
+    #[test]
+    fn tap_legacy_policy_always_sends_down_and_up() {
+        let human = Arc::new(HumanKeys::new(true));
+        human.record(VK_LEFT_TAP, true);
+        let (mut executor, mock, _cancel) = tap_harness(human);
+        let policy = Collaboration {
+            enabled: true,
+            tap_policy: TapCollisionPolicy::Legacy,
+            handoff_wait_ms: 0,
+        };
+        executor.execute(&[Action::Tap(VK_LEFT_TAP)], policy);
+        assert_eq!(
+            mock.events(),
+            vec![(VK_LEFT_TAP, false), (VK_LEFT_TAP, true)]
+        );
+    }
+
+    #[test]
+    fn a_disabled_human_layer_makes_the_tap_legacy_at_once() {
+        // The runtime switch is off even though the profile still says on:
+        // the ledger flag is the immediate switch.
+        let human = Arc::new(HumanKeys::new(false));
+        human.record(VK_LEFT_TAP, true);
+        let (mut executor, mock, _cancel) = tap_harness(human);
+        executor.execute(&[Action::Tap(VK_LEFT_TAP)], Collaboration::default());
+        assert_eq!(
+            mock.events(),
+            vec![(VK_LEFT_TAP, false), (VK_LEFT_TAP, true)]
+        );
+    }
+
+    #[test]
+    fn the_tap_wait_is_cut_short_by_a_stop() {
+        let human = Arc::new(HumanKeys::new(true));
+        human.record(VK_LEFT_TAP, true);
+        let (mut executor, mock, cancel) = tap_harness(human);
+        let stopper = cancel.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            stopper.cancel();
+        });
+        let mut policy = Collaboration::default();
+        policy.handoff_wait_ms = 500;
+        let start = Instant::now();
+        executor.execute(&[Action::Tap(VK_LEFT_TAP)], policy);
+        thread.join().expect("the stopper must not panic");
+        assert!(start.elapsed() < Duration::from_millis(250));
+        assert!(
+            mock.events().is_empty(),
+            "no tap may be injected after the stop: {:?}",
+            mock.events()
+        );
     }
 }

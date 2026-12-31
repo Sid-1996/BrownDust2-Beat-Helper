@@ -17,8 +17,9 @@ use std::collections::BTreeMap;
 use crate::core::color::Color;
 use crate::core::geometry::{NormalizedRect, Rect};
 use crate::core::profile::{
-    EnabledColors as CoreEnabledColors, KeyMap as CoreKeyMap, Palette, PixelRegions,
-    RuntimeProfile, Timings as CoreTimings,
+    Collaboration as CoreCollaboration, EnabledColors as CoreEnabledColors, KeyMap as CoreKeyMap,
+    Palette, PixelRegions, RuntimeProfile, TapCollisionPolicy as CoreTapPolicy,
+    Timings as CoreTimings,
 };
 
 /// The version of the file format this build writes.
@@ -322,6 +323,9 @@ impl GameProfile {
                 green: self.colors.enabled.green,
             },
             tolerance: self.colors.tolerance,
+            // Global behaviour, not profile data: `Settings::to_runtime`
+            // overlays the user's collaboration settings afterwards.
+            collaboration: CoreCollaboration::default(),
         }
     }
 }
@@ -457,6 +461,59 @@ pub fn default_hotkeys() -> BTreeMap<String, HotkeyBinding> {
     map
 }
 
+/// The human/tool collaboration settings.
+///
+/// The tool observes the player's physical key presses and withholds the
+/// injected key-ups that would cut a manual hold. The tap policy only
+/// matters at a tight same-lane hand-off (a blue tap arriving while the
+/// player still holds the green key of the same side).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CollaborationSettings {
+    /// The master switch of the arbitration.
+    #[serde(default = "collaboration_enabled_default")]
+    pub enabled: bool,
+    /// How a colliding blue tap is handled: "wait_pulse" | "down_only" |
+    /// "legacy".
+    #[serde(default = "tap_policy_default")]
+    pub tap_policy: String,
+    /// How long the tap waits for the physical release before pulsing.
+    #[serde(default = "handoff_wait_default")]
+    pub handoff_wait_ms: u64,
+}
+
+fn collaboration_enabled_default() -> bool {
+    true
+}
+
+fn tap_policy_default() -> String {
+    CoreTapPolicy::WaitPulse.as_str().to_string()
+}
+
+fn handoff_wait_default() -> u64 {
+    25
+}
+
+impl Default for CollaborationSettings {
+    fn default() -> Self {
+        CollaborationSettings {
+            enabled: collaboration_enabled_default(),
+            tap_policy: tap_policy_default(),
+            handoff_wait_ms: handoff_wait_default(),
+        }
+    }
+}
+
+impl CollaborationSettings {
+    /// The policy in the shape the runtime works with.
+    pub fn to_core(&self) -> CoreCollaboration {
+        CoreCollaboration {
+            enabled: self.enabled,
+            tap_policy: CoreTapPolicy::parse(&self.tap_policy),
+            handoff_wait_ms: self.handoff_wait_ms.clamp(0, 500),
+        }
+    }
+}
+
 /// The settings of the installation, not of the game.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct GlobalSettings {
@@ -471,6 +528,9 @@ pub struct GlobalSettings {
     /// Whether the user is offered the elevated restart when the input is
     /// rejected.
     pub admin_restart_prompt: bool,
+    /// The human/tool collaboration (physical-key arbitration).
+    #[serde(default)]
+    pub collaboration: CollaborationSettings,
 }
 
 impl Default for GlobalSettings {
@@ -481,6 +541,7 @@ impl Default for GlobalSettings {
             log_path: None,
             autostart_automation: false,
             admin_restart_prompt: true,
+            collaboration: CollaborationSettings::default(),
         }
     }
 }
@@ -561,9 +622,14 @@ impl Settings {
 
     /// The settings in the shape the runtime works with.
     pub fn to_runtime(&self, w: i32, h: i32) -> RuntimeProfile {
-        self.active()
+        let mut profile = self
+            .active()
             .map(|p| p.to_runtime(w, h))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Collaboration is a global behaviour switch, not part of a game
+        // profile, so it is overlaid after the profile conversion.
+        profile.collaboration = self.global.collaboration.to_core();
+        profile
     }
 
     /// Repair the settings that a hand-edited file may have broken.
@@ -584,6 +650,14 @@ impl Settings {
         if self.global.language.trim().is_empty() {
             self.global.language = GlobalSettings::default().language;
         }
+        // A hand-edited wait outside the supported range is clamped; an
+        // unknown policy string is normalised to the shipped default.
+        self.global.collaboration.handoff_wait_ms =
+            self.global.collaboration.handoff_wait_ms.clamp(0, 500);
+        self.global.collaboration.tap_policy =
+            CoreTapPolicy::parse(&self.global.collaboration.tap_policy)
+                .as_str()
+                .to_string();
         for profile in self.profiles.values_mut() {
             profile.colors.tolerance = profile.colors.tolerance.clamp(1, 50);
         }
@@ -731,6 +805,54 @@ mod tests {
         settings.active_mut().unwrap().colors.tolerance = 999;
         let fixed = settings.sanitized();
         assert_eq!(fixed.active().unwrap().colors.tolerance, 50);
+    }
+
+    #[test]
+    fn collaboration_defaults_are_the_shipped_policy() {
+        let settings = Settings::default();
+        let collaboration = settings.to_runtime(1920, 1080).collaboration;
+        assert!(collaboration.enabled);
+        assert_eq!(
+            collaboration.tap_policy,
+            crate::core::profile::TapCollisionPolicy::WaitPulse
+        );
+        assert_eq!(collaboration.handoff_wait_ms, 25);
+    }
+
+    #[test]
+    fn an_old_global_section_without_collaboration_still_parses() {
+        // Settings files written before the collaboration feature have no
+        // [global.collaboration] table at all.
+        let toml = r#"
+language = "en-US"
+log_to_file = false
+autostart_automation = false
+admin_restart_prompt = true
+"#;
+        let global: GlobalSettings = toml::from_str(toml).expect("old global section parses");
+        assert!(global.collaboration.enabled);
+        assert_eq!(global.collaboration.handoff_wait_ms, 25);
+    }
+
+    #[test]
+    fn collaboration_values_reach_the_runtime_profile() {
+        let mut settings = Settings::default();
+        settings.global.collaboration.enabled = false;
+        settings.global.collaboration.tap_policy = "down_only".to_string();
+        settings.global.collaboration.handoff_wait_ms = 7;
+        let collaboration = settings.to_runtime(1920, 1080).collaboration;
+        assert!(!collaboration.enabled);
+        assert_eq!(
+            collaboration.tap_policy,
+            crate::core::profile::TapCollisionPolicy::DownOnly
+        );
+        assert_eq!(collaboration.handoff_wait_ms, 7);
+    }
+
+    #[test]
+    fn an_unknown_tap_policy_falls_back_to_wait_pulse() {
+        assert_eq!(CoreTapPolicy::parse("nonsense"), CoreTapPolicy::WaitPulse);
+        assert_eq!(CoreTapPolicy::parse("LEGACY"), CoreTapPolicy::Legacy);
     }
 
     #[test]

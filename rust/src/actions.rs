@@ -82,6 +82,20 @@ impl Actions {
         });
     }
 
+    /// Switch the human/tool collaboration on or off.
+    ///
+    /// The ledger's player layer is switched immediately (so a release
+    /// already in flight sees the new state) and the persisted profile is
+    /// sent to the worker for the tap hand-off policy.
+    pub fn set_collaboration(&self, enabled: bool) {
+        self.mutate(|settings| {
+            settings.global.collaboration.enabled = enabled;
+        });
+        if let Some(human) = self.ledger.human() {
+            human.set_enabled(enabled);
+        }
+    }
+
     /// Switch language, persist it and re-label the window.
     pub fn set_language(&self, ui: &crate::ui::App, code: &str) {
         self.mutate(|settings| settings.global.language = code.to_string());

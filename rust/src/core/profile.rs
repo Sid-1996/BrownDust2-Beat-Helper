@@ -82,6 +82,70 @@ pub struct EnabledColors {
     pub green: bool,
 }
 
+/// What a blue tap does when the player is still holding the same key.
+///
+/// Windows has one merged keyboard state, so the tool cannot send an
+/// independent tap for a key the player physically holds. The policy
+/// decides how the tool hands the key over at a tight same-lane junction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TapCollisionPolicy {
+    /// Wait (bounded, stop-aware) for the player's physical release and
+    /// then send a clean tap; if the key is still held when the wait ends,
+    /// send an up/down edge pulse so the game sees a fresh press edge.
+    WaitPulse,
+    /// Never send an up while the player holds the key: only one extra
+    /// down is injected. Zero risk of cutting the player's hold, but the
+    /// game has to treat the repeated make as the hit.
+    DownOnly,
+    /// No tap arbitration: the legacy down+up is always sent.
+    Legacy,
+}
+
+impl TapCollisionPolicy {
+    /// Parse the settings-file spelling; an unknown value falls back to
+    /// the shipped default.
+    pub fn parse(value: &str) -> TapCollisionPolicy {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "down_only" | "downonly" => TapCollisionPolicy::DownOnly,
+            "legacy" | "off" => TapCollisionPolicy::Legacy,
+            _ => TapCollisionPolicy::WaitPulse,
+        }
+    }
+
+    /// The settings-file spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TapCollisionPolicy::WaitPulse => "wait_pulse",
+            TapCollisionPolicy::DownOnly => "down_only",
+            TapCollisionPolicy::Legacy => "legacy",
+        }
+    }
+}
+
+/// The human/tool collaboration policy.
+///
+/// When enabled, the tool never injects a key-up for a key the player is
+/// physically holding, so manual holds are not cut by the automation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Collaboration {
+    /// The master switch of the arbitration.
+    pub enabled: bool,
+    /// How a blue tap colliding with a physical hold is handled.
+    pub tap_policy: TapCollisionPolicy,
+    /// How long the tap waits for the physical release before pulsing.
+    pub handoff_wait_ms: u64,
+}
+
+impl Default for Collaboration {
+    fn default() -> Self {
+        Collaboration {
+            enabled: true,
+            tap_policy: TapCollisionPolicy::WaitPulse,
+            handoff_wait_ms: 25,
+        }
+    }
+}
+
 /// Everything the decision layer needs to know about the game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuntimeProfile {
@@ -92,6 +156,8 @@ pub struct RuntimeProfile {
     pub enabled: EnabledColors,
     /// Per-channel colour tolerance (the old `ColorVariation`).
     pub tolerance: i32,
+    /// The human/tool collaboration policy (physical-key arbitration).
+    pub collaboration: Collaboration,
 }
 
 impl Default for RuntimeProfile {
@@ -130,6 +196,7 @@ impl Default for RuntimeProfile {
                 green: true,
             },
             tolerance: 10,
+            collaboration: Collaboration::default(),
         }
     }
 }

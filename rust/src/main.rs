@@ -39,6 +39,7 @@ use crate::engine::events::Event;
 use crate::engine::snapshot::UiSnapshot;
 use crate::engine::Engine;
 use crate::error::AppError;
+use crate::inject::human::HumanKeys;
 use crate::inject::ledger::KeyLedger;
 use crate::inject::sendinput::SendInputInjector;
 use crate::lang::LangStore;
@@ -99,10 +100,24 @@ fn main() {
             known.push(key);
         }
     }
-    let keys = Arc::new(KeyLedger::new(Arc::new(SendInputInjector::new()), &known));
+    // The player layer: the physical-key state the ledger arbitrates
+    // against. It tracks exactly the keys the tool may press, and its
+    // switch follows the persisted collaboration setting.
+    let human = Arc::new(HumanKeys::with_tracked(
+        settings.current().global.collaboration.enabled,
+        known.clone(),
+    ));
+    let keys = Arc::new(KeyLedger::with_human(
+        Arc::new(SendInputInjector::new()),
+        &known,
+        Some(human),
+    ));
     // A panic releases the keys before anything else happens.
     inject::ledger::install_panic_hook(keys.clone());
-    // Startup: let go of the keys an earlier run may have left down.
+    // Startup: let go of the keys an earlier run may have left down. The
+    // player layer is still empty here, so every known key is swept — a
+    // stale injected key must not be mistaken for a physical hold. The
+    // hook seeds the real physical state once the platform thread starts.
     keys.release_all();
 
     // The interface subscribes to the events before anything can
@@ -174,6 +189,10 @@ fn main() {
     {
         let a = actions.clone();
         app.on_detect_changed(move |color, enabled| a.set_color_detection(color.as_str(), enabled));
+    }
+    {
+        let a = actions.clone();
+        app.on_collaboration_changed(move |enabled| a.set_collaboration(enabled));
     }
     {
         let a = actions.clone();

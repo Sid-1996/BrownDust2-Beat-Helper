@@ -32,6 +32,14 @@ pub struct Summary {
     pub hits: u64,
     /// The keys the tool holds right now.
     pub held_keys: Vec<u16>,
+    /// The keys the player physically holds right now.
+    pub human_held_keys: Vec<u16>,
+    /// Whether the collaboration arbitration is switched on.
+    pub collab_enabled: bool,
+    /// How many tool key-ups the arbitration suppressed.
+    pub collab_suppressed: u64,
+    /// How many blue taps collided with a physical hold.
+    pub collab_collisions: u64,
     /// The profile in use.
     pub profile: String,
     /// The last events.
@@ -82,6 +90,11 @@ pub fn build(lang: &Lang, s: &Summary) -> String {
         &mut out,
         lang.get("report_held_keys"),
         &held_line(lang, &s.held_keys),
+    );
+    push_line(
+        &mut out,
+        lang.get("report_collaboration"),
+        &collaboration_line(lang, s),
     );
     push_line(&mut out, lang.get("report_profile"), &s.profile);
     if let Some(path) = &s.log_path {
@@ -154,6 +167,28 @@ fn held_line(lang: &Lang, keys: &[u16]) -> String {
         .join(", ")
 }
 
+/// The collaboration state: switch, arbitration counters and the keys the
+/// player physically holds.
+fn collaboration_line(lang: &Lang, s: &Summary) -> String {
+    let state = lang.get(if s.collab_enabled {
+        "report_on"
+    } else {
+        "report_off"
+    });
+    let stats = lang.format(
+        "report_collab_stats",
+        &[
+            ("suppressed", &s.collab_suppressed.to_string()),
+            ("collisions", &s.collab_collisions.to_string()),
+        ],
+    );
+    let player_keys = held_line(lang, &s.human_held_keys);
+    format!(
+        "{state} · {stats} · {}: {player_keys}",
+        lang.get("report_player_held")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +243,10 @@ mod tests {
             inject_failures: 3,
             hits: 42,
             held_keys: vec![0x5A],
+            human_held_keys: vec![0xBF],
+            collab_enabled: true,
+            collab_suppressed: 2,
+            collab_collisions: 1,
             profile: "tolerance 10".into(),
             log_path: Some("%LOCALAPPDATA%/log.txt".into()),
             events: vec![Record {
