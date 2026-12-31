@@ -7,7 +7,8 @@
 mod actions;
 mod capture;
 mod core;
-mod input;
+mod engine;
+mod inject;
 mod lang;
 mod settings;
 mod state;

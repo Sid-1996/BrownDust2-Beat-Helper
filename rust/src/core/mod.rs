@@ -9,9 +9,6 @@
 //! core answers with plain data again (`types::Observation` in,
 //! `types::Action` out). The inject layer carries the actions out.
 
-// The core is not wired into the runtime yet; the next commit does that.
-#![allow(dead_code)]
-
 pub mod color;
 pub mod decision;
 pub mod detect;

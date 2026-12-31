@@ -1,6 +1,7 @@
 //! State shared between the UI thread, the hotkey/overlay thread and the
 //! detector thread.
 
+use crate::core::profile::GameProfile;
 use crate::lang::Lang;
 use crate::settings::Settings;
 use crate::AppWeak;
@@ -51,6 +52,11 @@ impl Shared {
             settings_path,
             lang_dir,
         }
+    }
+
+    /// The current settings as the game profile the core works with.
+    pub fn profile(&self) -> GameProfile {
+        GameProfile::from(&*self.settings.lock().unwrap())
     }
 
     pub fn save(&self) -> bool {

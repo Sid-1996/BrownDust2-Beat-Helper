@@ -1,7 +1,7 @@
 //! Actions reachable from the GUI and from hotkeys (F1/F3/F4/F12).
 
-use crate::capture;
-use crate::input;
+use crate::engine::worker;
+use crate::inject::sendinput;
 use crate::settings::{DEFAULT_LEFT, DEFAULT_RAPID, DEFAULT_RIGHT};
 use crate::state::Shared;
 use crate::win;
@@ -14,11 +14,11 @@ pub fn toggle_automation(s: &Arc<Shared>) {
         .is_ok()
     {
         let s2 = s.clone();
-        std::thread::spawn(move || capture::run(s2));
+        std::thread::spawn(move || worker::run(s2));
         toast(s, "tooltip_automation_start");
     } else {
         s.running.store(false, Ordering::Release);
-        input::release_all();
+        sendinput::release_all();
         toast(s, "tooltip_automation_stop");
     }
     s.refresh();
@@ -68,7 +68,7 @@ pub fn set_language(s: &Arc<Shared>, ui: &crate::App, code: &str) {
 
 pub fn safe_exit(s: &Arc<Shared>) {
     s.running.store(false, Ordering::Release);
-    input::release_all();
+    sendinput::release_all();
     save(s);
     let _ = slint::quit_event_loop();
 }

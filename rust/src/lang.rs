@@ -47,10 +47,6 @@ impl Lang {
     pub fn get<'a>(&'a self, key: &'a str) -> &'a str {
         self.entries.get(key).map(String::as_str).unwrap_or(key)
     }
-
-    pub fn version(&self) -> &str {
-        self.get("version")
-    }
 }
 
 fn parse(text: &str) -> HashMap<String, String> {

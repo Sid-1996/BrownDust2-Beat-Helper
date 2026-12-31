@@ -7,32 +7,15 @@
 //! BOM or UTF-16LE) survive, only the values of the keys this build knows
 //! about are replaced.
 
+use crate::core::profile::{EnabledColors, GameProfile, Regions};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rect {
-    pub x1: i32,
-    pub y1: i32,
-    pub x2: i32,
-    pub y2: i32,
-}
-
-impl Rect {
-    pub const fn new(x1: i32, y1: i32, x2: i32, y2: i32) -> Self {
-        Rect { x1, y1, x2, y2 }
-    }
-    pub fn width(&self) -> i32 {
-        self.x2 - self.x1
-    }
-    pub fn height(&self) -> i32 {
-        self.y2 - self.y1
-    }
-}
+/// The detection rectangle of the settings file. The geometry lives in the
+/// core, so both layers speak the same type.
+pub use crate::core::geometry::Rect;
 
 /// Default detection regions for 1920x1080 (same as `defaultCoords` in the AHK script).
-pub const DEFAULT_LEFT: Rect = Rect::new(122, 733, 322, 871);
-pub const DEFAULT_RIGHT: Rect = Rect::new(1607, 741, 1830, 881);
-pub const DEFAULT_RAPID: Rect = Rect::new(1605, 1065, 1797, 1079);
+pub use crate::core::profile::{DEFAULT_LEFT, DEFAULT_RAPID, DEFAULT_RIGHT};
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -59,6 +42,30 @@ impl Default for Settings {
             enable_blue: true,
             enable_pink: true,
             enable_green: true,
+        }
+    }
+}
+
+/// The settings as the game profile the core works with.
+///
+/// Only the values the settings file holds are taken over; colours, keys
+/// and timings stay at the values the tool has always used. Moving them
+/// into a profile file is Phase 3 work.
+impl From<&Settings> for GameProfile {
+    fn from(s: &Settings) -> Self {
+        GameProfile {
+            regions: Regions {
+                left: s.left,
+                right: s.right,
+                rapid: s.rapid,
+            },
+            tolerance: s.variation,
+            enabled: EnabledColors {
+                blue: s.enable_blue,
+                pink: s.enable_pink,
+                green: s.enable_green,
+            },
+            ..GameProfile::default()
         }
     }
 }
