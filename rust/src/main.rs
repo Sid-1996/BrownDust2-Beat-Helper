@@ -6,6 +6,7 @@
 
 mod actions;
 mod capture;
+mod core;
 mod input;
 mod lang;
 mod settings;
