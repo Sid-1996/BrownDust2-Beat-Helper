@@ -35,6 +35,9 @@ impl Recorder {
         };
         let inner = path.and_then(|p| {
             let file = std::fs::File::create(&p).ok()?;
+            // A debug build only: the recorder is a debugging aid, so a
+            // line on the console is enough here. The failures of the tool
+            // itself travel through the event stream.
             eprintln!("recording frames to {}", p.to_string_lossy());
             Some(RecorderInner {
                 file,

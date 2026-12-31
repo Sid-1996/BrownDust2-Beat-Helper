@@ -24,11 +24,11 @@ impl SendInputInjector {
 }
 
 impl InputInjector for SendInputInjector {
-    fn key_down(&mut self, vk: u16) -> bool {
+    fn key_down(&self, vk: u16) -> bool {
         send(vk, false)
     }
 
-    fn key_up(&mut self, vk: u16) -> bool {
+    fn key_up(&self, vk: u16) -> bool {
         send(vk, true)
     }
 }
@@ -54,15 +54,6 @@ fn send(vk: u16, up: bool) -> bool {
     };
     let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
     sent == 1
-}
-
-/// Release every key this tool may hold (mirrors `ReleaseAllKeys`).
-///
-/// The UI thread needs this when the user stops the automation or closes
-/// the window while the worker is busy.
-pub fn release_all() {
-    let mut injector = SendInputInjector::new();
-    injector.release_all();
 }
 
 #[cfg(test)]

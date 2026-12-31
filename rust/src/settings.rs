@@ -83,9 +83,11 @@ impl Settings {
             if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
                 continue;
             }
-            if line.starts_with('[') && line.contains(']') {
-                section = line[1..line.find(']').unwrap()].trim().to_string();
-                continue;
+            if line.starts_with('[') {
+                if let Some(end) = line.find(']') {
+                    section = line[1..end].trim().to_string();
+                    continue;
+                }
             }
             let Some((k, v)) = line.split_once('=') else {
                 continue;

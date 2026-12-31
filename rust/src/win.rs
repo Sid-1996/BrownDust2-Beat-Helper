@@ -7,9 +7,17 @@
 //! (admin-elevated) process does not reliably receive events, and
 //! consuming the button-down in a broken hook also killed the native
 //! corner resizing.
+//!
+//! Nothing in this file may panic: the window procedures run on the
+//! `extern "system"` side, where a panic aborts the process without
+//! unwinding — the keys would stay down. So there is no `unwrap` here,
+//! every failure is reported to the diagnostics layer, and the window
+//! procedures catch a panic as a last resort.
 
 use crate::actions;
-use crate::state::{HotkeyInfo, Shared};
+use crate::engine::events::{Event, EventKind};
+use crate::error::{AppError, HotkeyError};
+use crate::state::{lock, HotkeyInfo, Shared};
 use std::cell::RefCell;
 use std::sync::Arc;
 use windows::core::{w, PCWSTR};
@@ -53,28 +61,55 @@ pub fn post(s: &Shared, msg: u32) {
     }
 }
 
-fn with_shared<R>(f: impl FnOnce(&Arc<Shared>) -> R) -> R {
-    SHARED.with(|s| f(s.borrow().as_ref().unwrap()))
+/// Run a function with the shared state.
+///
+/// The state is not there yet while the thread starts up, so the result is
+/// optional: nothing may assume it is there.
+fn with_shared<R>(f: impl FnOnce(&Arc<Shared>) -> R) -> Option<R> {
+    SHARED.with(|s| s.borrow().as_ref().map(f))
+}
+
+/// The instance handle of this program.
+fn module_handle() -> Option<HINSTANCE> {
+    unsafe { GetModuleHandleW(None).ok() }.map(|h| HINSTANCE(h.0))
 }
 
 pub fn start(shared: Arc<Shared>) {
-    std::thread::Builder::new()
+    let reporter = shared.clone();
+    let spawned = std::thread::Builder::new()
         .name("hotkeys".into())
-        .spawn(move || unsafe { thread_main(shared) })
-        .expect("spawn hotkey thread");
+        .spawn(move || unsafe { thread_main(shared) });
+    if let Err(e) = spawned {
+        // Without the thread there are no hotkeys and no overlays, but the
+        // tool still runs.
+        reporter.report_error(&AppError::Hotkey(HotkeyError::Unavailable {
+            reason: e.to_string(),
+        }));
+    }
 }
 
 unsafe fn thread_main(shared: Arc<Shared>) {
-    SHARED.with(|s| *s.borrow_mut() = Some(shared));
-    let hinst = HINSTANCE(GetModuleHandleW(None).unwrap().0);
+    SHARED.with(|s| *s.borrow_mut() = Some(shared.clone()));
+    let Some(hinst) = module_handle() else {
+        shared.report_error(&AppError::Hotkey(HotkeyError::Unavailable {
+            reason: "the module handle could not be read".into(),
+        }));
+        return;
+    };
 
     let hotkeys: Vec<u16> = "BD2Hotkeys\0".encode_utf16().collect();
-    RegisterClassW(&WNDCLASSW {
+    if RegisterClassW(&WNDCLASSW {
         lpfnWndProc: Some(hotkey_proc),
         hInstance: hinst,
         lpszClassName: PCWSTR(hotkeys.as_ptr()),
         ..Default::default()
-    });
+    }) == 0
+    {
+        shared.report_error(&AppError::Hotkey(HotkeyError::Unavailable {
+            reason: "the window class could not be registered".into(),
+        }));
+        return;
+    }
     let overlay: Vec<u16> = "BD2Overlay\0".encode_utf16().collect();
     RegisterClassW(&WNDCLASSW {
         lpfnWndProc: Some(overlay_proc),
@@ -85,7 +120,7 @@ unsafe fn thread_main(shared: Arc<Shared>) {
     });
 
     // Message-only window: receives WM_HOTKEY and our WM_APP messages.
-    let hwnd = CreateWindowExW(
+    let hwnd = match CreateWindowExW(
         WINDOW_EX_STYLE(0),
         PCWSTR(hotkeys.as_ptr()),
         w!("BD2"),
@@ -98,12 +133,18 @@ unsafe fn thread_main(shared: Arc<Shared>) {
         None,
         hinst,
         None,
-    )
-    .unwrap();
-    with_shared(|s| {
-        s.win_hwnd
-            .store(hwnd.0 as isize as i64, std::sync::atomic::Ordering::Release)
-    });
+    ) {
+        Ok(hwnd) => hwnd,
+        Err(e) => {
+            shared.report_error(&AppError::Hotkey(HotkeyError::Unavailable {
+                reason: e.to_string(),
+            }));
+            return;
+        }
+    };
+    shared
+        .win_hwnd
+        .store(hwnd.0 as isize as i64, std::sync::atomic::Ordering::Release);
 
     let mods = HOT_KEY_MODIFIERS(MOD_NOREPEAT.0);
     let mut infos: Vec<HotkeyInfo> = Vec::new();
@@ -120,38 +161,52 @@ unsafe fn thread_main(shared: Arc<Shared>) {
                 error: None,
             },
             Err(e) => {
-                eprintln!("RegisterHotKey({name}) failed: {e}");
+                let code = e.code().0 as u32;
+                let text = format!("0x{code:08X}");
+                let message = {
+                    let lg = lock(&shared.lang);
+                    lg.format(
+                        "tooltip_hotkey_failed",
+                        &[("key", name), ("error", text.as_str())],
+                    )
+                };
+                shared.publish(Event::new(EventKind::HotkeyChanged, message));
                 HotkeyInfo {
                     key: name.to_string(),
                     ok: false,
-                    error: Some(format!("0x{:08X}", e.code().0 as u32)),
+                    error: Some(text),
                 }
             }
         };
         infos.push(info);
     }
     // The result is shown in the UI (and as a toast when a hotkey is
-    // missing): a release build has no console, so eprintln is invisible.
-    with_shared(|s| {
+    // missing): a release build has no console, so the event stream is
+    // the only way out.
+    {
         let failed: Vec<HotkeyInfo> = infos.iter().filter(|i| !i.ok).cloned().collect();
-        *s.hotkeys.lock().unwrap() = infos;
-        s.refresh();
+        *lock(&shared.hotkeys) = infos;
+        shared.refresh();
         if !failed.is_empty() {
             let msg = {
-                let lg = s.lang.lock().unwrap();
+                let lg = lock(&shared.lang);
                 failed
                     .iter()
                     .map(|i| {
-                        lg.get("tooltip_hotkey_failed")
-                            .replace("{key}", &i.key)
-                            .replace("{error}", i.error.as_deref().unwrap_or(""))
+                        lg.format(
+                            "tooltip_hotkey_failed",
+                            &[
+                                ("key", i.key.as_str()),
+                                ("error", i.error.as_deref().unwrap_or("")),
+                            ],
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join(" ")
             };
-            s.toast(msg);
+            shared.toast(msg);
         }
-    });
+    }
 
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -163,10 +218,30 @@ unsafe fn thread_main(shared: Arc<Shared>) {
     }
 }
 
-unsafe extern "system" fn hotkey_proc(hwnd: HWND, msg: u32, wp: WPARAM, _lp: LPARAM) -> LRESULT {
+/// The window procedure of the message window.
+///
+/// The body runs inside `catch_unwind`: a panic that crosses the
+/// `extern "system"` boundary ends the process without unwinding, so the
+/// keys would stay down. The panic hook releases them; here the failure is
+/// recorded and the message is passed on.
+unsafe extern "system" fn hotkey_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        hotkey_proc_inner(hwnd, msg, wp, lp)
+    }));
+    match result {
+        Ok(value) => value,
+        Err(_) => {
+            record_window_failure("the hotkey window procedure failed");
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+    }
+}
+
+/// The body of the message window procedure.
+unsafe fn hotkey_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_HOTKEY => {
-            with_shared(|s| match wp.0 {
+            let _ = with_shared(|s| match wp.0 {
                 ID_F1 => actions::restore_defaults(s),
                 ID_F3 => toggle_overlays(s),
                 ID_F4 => actions::toggle_automation(s),
@@ -176,111 +251,33 @@ unsafe extern "system" fn hotkey_proc(hwnd: HWND, msg: u32, wp: WPARAM, _lp: LPA
             LRESULT(0)
         }
         MSG_TOGGLE_OVERLAYS => {
-            with_shared(toggle_overlays);
+            let _ = with_shared(toggle_overlays);
             LRESULT(0)
         }
         MSG_SYNC_OVERLAYS => {
             sync_overlays();
             LRESULT(0)
         }
-        _ => DefWindowProcW(hwnd, msg, wp, _lp),
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
 }
 
-fn toggle_overlays(s: &Arc<Shared>) {
-    use std::sync::atomic::Ordering;
-    let show = !s.overlay_visible.load(Ordering::Acquire);
-    s.overlay_visible.store(show, Ordering::Release);
-    if !show {
-        OVERLAYS.with(|o| {
-            for slot in o.borrow_mut().iter_mut() {
-                if let Some(h) = slot.take() {
-                    unsafe {
-                        let _ = DestroyWindow(h);
-                    }
-                }
-            }
-        });
-        if !s.save() {
-            s.toast(
-                s.lang
-                    .lock()
-                    .unwrap()
-                    .get("tooltip_settings_save_fail")
-                    .to_string(),
-            );
-        }
-    } else {
-        sync_overlays();
-    }
-    let key = if show {
-        "tooltip_overlay_show"
-    } else {
-        "tooltip_overlay_hide"
-    };
-    let text = s.lang.lock().unwrap().get(key).to_string();
-    s.toast(text);
-}
-
-/// Create missing overlays and move all three to the current settings rects.
-fn sync_overlays() {
-    with_shared(|s| {
-        if !s.overlay_visible.load(std::sync::atomic::Ordering::Acquire) {
-            return;
-        }
-        let rects = {
-            let st = s.settings.lock().unwrap();
-            [st.left, st.right, st.rapid]
-        };
-        OVERLAYS.with(|o| {
-            for (i, slot) in o.borrow_mut().iter_mut().enumerate() {
-                if slot.is_none() {
-                    *slot = Some(unsafe { create_overlay(i) });
-                }
-                let r = rects[i];
-                unsafe {
-                    let _ = SetWindowPos(
-                        slot.unwrap(),
-                        HWND_TOPMOST,
-                        r.x1,
-                        r.y1,
-                        r.width(),
-                        r.height(),
-                        SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                    );
-                    let _ = InvalidateRect(slot.unwrap(), None, false);
-                }
-            }
-        });
-    });
-}
-
-unsafe fn create_overlay(which: usize) -> HWND {
-    let hinst = HINSTANCE(GetModuleHandleW(None).unwrap().0);
-    let class: Vec<u16> = "BD2Overlay\0".encode_utf16().collect();
-    let hwnd = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        PCWSTR(class.as_ptr()),
-        w!("BD2 overlay"),
-        WS_POPUP | WS_THICKFRAME,
-        0,
-        0,
-        100,
-        100,
-        None,
-        None,
-        hinst,
-        None,
-    )
-    .unwrap();
-    SetWindowLongPtrW(hwnd, GWLP_USERDATA, which as isize);
-    // Per-pixel alpha comes from UpdateLayeredWindow (see
-    // update_layered_overlay); no colour key is set, so the interior
-    // (alpha=1) stays hit-testable for WM_NCHITTEST dragging.
-    hwnd
-}
-
+/// The window procedure of the overlay windows.
 unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        overlay_proc_inner(hwnd, msg, wp, lp)
+    }));
+    match result {
+        Ok(value) => value,
+        Err(_) => {
+            record_window_failure("the overlay window procedure failed");
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+    }
+}
+
+/// The body of the overlay window procedure.
+unsafe fn overlay_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_NCCALCSIZE => {
             if wp.0 != 0 {
@@ -290,7 +287,7 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 let params = lp.0 as *mut NCCALCSIZE_PARAMS;
                 (*params).rgrc[0] = (*params).rgrc[1];
             }
-            return LRESULT(0);
+            LRESULT(0)
         }
         WM_NCHITTEST => {
             let mut rc = RECT::default();
@@ -325,22 +322,22 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                     HTBORDER
                 }
             };
-            return LRESULT(hit as isize);
+            LRESULT(hit as isize)
         }
-        WM_ERASEBKGND => return LRESULT(1),
+        WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let _ = BeginPaint(hwnd, &mut ps);
             let _ = EndPaint(hwnd, &ps);
             update_layered_overlay(hwnd);
-            return LRESULT(0);
+            LRESULT(0)
         }
         WM_GETMINMAXINFO => {
             let info = lp.0 as *mut MINMAXINFO;
             // Low floor: the rapid strip is only ~14px tall by default, and this
             // also clamps programmatic SetWindowPos, so it must not exceed that.
             (*info).ptMinTrackSize = POINT { x: 10, y: 10 };
-            return LRESULT(0);
+            LRESULT(0)
         }
         WM_WINDOWPOSCHANGED => {
             // live: the detector reads settings every frame, so the box follows the drag
@@ -349,14 +346,119 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             // bitmap on every move/resize step (this also prevents stale
             // border ghosts inside an enlarged window).
             update_layered_overlay(hwnd);
+            LRESULT(0)
         }
         WM_EXITSIZEMOVE => {
             commit_rect(hwnd, true);
-            return LRESULT(0);
+            LRESULT(0)
         }
-        _ => {}
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
-    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+/// Record a failure of the window layer in the diagnostics.
+fn record_window_failure(detail: &str) {
+    if let Some(shared) = with_shared(|s| s.clone()) {
+        shared.publish(Event::new(EventKind::Error, detail.to_string()));
+    }
+}
+
+fn toggle_overlays(s: &Arc<Shared>) {
+    use std::sync::atomic::Ordering;
+    let show = !s.overlay_visible.load(Ordering::Acquire);
+    s.overlay_visible.store(show, Ordering::Release);
+    if !show {
+        OVERLAYS.with(|o| {
+            for slot in o.borrow_mut().iter_mut() {
+                if let Some(h) = slot.take() {
+                    unsafe {
+                        let _ = DestroyWindow(h);
+                    }
+                }
+            }
+        });
+        if !s.save() {
+            s.toast(lock(&s.lang).get("tooltip_settings_save_fail").to_string());
+        }
+    } else {
+        sync_overlays();
+    }
+    let key = if show {
+        "tooltip_overlay_show"
+    } else {
+        "tooltip_overlay_hide"
+    };
+    let text = lock(&s.lang).get(key).to_string();
+    s.toast(text);
+}
+
+/// Create missing overlays and move all three to the current settings rects.
+fn sync_overlays() {
+    let Some(s) = with_shared(|s| s.clone()) else {
+        return;
+    };
+    if !s.overlay_visible.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let rects = {
+        let st = lock(&s.settings);
+        [st.left, st.right, st.rapid]
+    };
+    OVERLAYS.with(|o| {
+        for (i, slot) in o.borrow_mut().iter_mut().enumerate() {
+            if slot.is_none() {
+                *slot = unsafe { create_overlay(i) };
+                if slot.is_none() {
+                    s.publish(Event::new(
+                        EventKind::Error,
+                        "the detection overlay could not be created".to_string(),
+                    ));
+                }
+            }
+            let Some(h) = *slot else {
+                continue;
+            };
+            let r = rects[i];
+            unsafe {
+                let _ = SetWindowPos(
+                    h,
+                    HWND_TOPMOST,
+                    r.x1,
+                    r.y1,
+                    r.width(),
+                    r.height(),
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+                let _ = InvalidateRect(h, None, false);
+            }
+        }
+    });
+}
+
+/// Create one overlay window.
+unsafe fn create_overlay(which: usize) -> Option<HWND> {
+    let hinst = module_handle()?;
+    let class: Vec<u16> = "BD2Overlay\0".encode_utf16().collect();
+    let hwnd = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        PCWSTR(class.as_ptr()),
+        w!("BD2 overlay"),
+        WS_POPUP | WS_THICKFRAME,
+        0,
+        0,
+        100,
+        100,
+        None,
+        None,
+        hinst,
+        None,
+    )
+    .ok()?;
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, which as isize);
+    // Per-pixel alpha comes from UpdateLayeredWindow (see
+    // update_layered_overlay); no colour key is set, so the interior
+    // (alpha=1) stays hit-testable for WM_NCHITTEST dragging.
+    Some(hwnd)
 }
 
 /// Store the overlay's on-screen rect into settings; save when the drag ends.
@@ -367,25 +469,23 @@ fn commit_rect(hwnd: HWND, save: bool) {
         let _ = GetWindowRect(hwnd, &mut rc);
     }
     let rect = crate::settings::Rect::new(rc.left, rc.top, rc.right, rc.bottom);
-    with_shared(|s| {
-        let mut st = s.settings.lock().unwrap();
+    let Some(s) = with_shared(|s| s.clone()) else {
+        return;
+    };
+    {
+        let mut st = lock(&s.settings);
         match which {
             0 => st.left = rect,
             1 => st.right = rect,
             _ => st.rapid = rect,
         }
-        drop(st);
-        if save && !s.save() {
-            s.toast(
-                s.lang
-                    .lock()
-                    .unwrap()
-                    .get("tooltip_settings_save_fail")
-                    .to_string(),
-            );
-        }
-        if save {
-            let lg = s.lang.lock().unwrap();
+    }
+    if save && !s.save() {
+        s.toast(lock(&s.lang).get("tooltip_settings_save_fail").to_string());
+    }
+    if save {
+        let msg = {
+            let lg = lock(&s.lang);
             let key = if which == 2 {
                 "rapid_hit"
             } else if which == 0 {
@@ -393,13 +493,11 @@ fn commit_rect(hwnd: HWND, save: bool) {
             } else {
                 "right_button"
             };
-            let msg = lg
-                .get("tooltip_position_updated")
-                .replace("{desc}", lg.get(key));
-            drop(lg);
-            s.toast(msg);
-        }
-    });
+            lg.get("tooltip_position_updated")
+                .replace("{desc}", lg.get(key))
+        };
+        s.toast(msg);
+    }
 }
 
 /// Repaint the overlay via UpdateLayeredWindow with per-pixel alpha:
@@ -425,7 +523,8 @@ unsafe fn update_layered_overlay(hwnd: HWND) {
     ULW_UPDATING.with(|u| *u.borrow_mut() = false);
 }
 
-unsafe fn dib_section(dc: HDC, w: i32, h: i32) -> (HBITMAP, *mut u8) {
+/// A DIB section the overlay can paint into.
+unsafe fn dib_section(dc: HDC, w: i32, h: i32) -> Option<(HBITMAP, *mut u8)> {
     let mut bmi = BITMAPINFO::default();
     bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
     bmi.bmiHeader.biWidth = w;
@@ -434,9 +533,12 @@ unsafe fn dib_section(dc: HDC, w: i32, h: i32) -> (HBITMAP, *mut u8) {
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB.0;
     let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0)
-        .expect("CreateDIBSection");
-    (bmp, bits as *mut u8)
+    let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0).ok()?;
+    if bits.is_null() {
+        let _ = DeleteObject(bmp);
+        return None;
+    }
+    Some((bmp, bits as *mut u8))
 }
 
 unsafe fn update_layered_overlay_inner(hwnd: HWND) {
@@ -453,7 +555,12 @@ unsafe fn update_layered_overlay_inner(hwnd: HWND) {
 
     let screen_dc = GetDC(HWND::default());
     let mem_dc = CreateCompatibleDC(screen_dc);
-    let (dib, bits) = dib_section(mem_dc, w, h);
+    let Some((dib, bits)) = dib_section(mem_dc, w, h) else {
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(HWND::default(), screen_dc);
+        record_window_failure("the overlay bitmap could not be created");
+        return;
+    };
     let old_dib = SelectObject(mem_dc, dib);
     let pixels = std::slice::from_raw_parts_mut(bits, n * 4);
     for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
@@ -502,15 +609,18 @@ unsafe fn update_layered_overlay_inner(hwnd: HWND) {
 
     // centred label (lime) drawn into a mask, then composited premultiplied
     let which = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize;
-    let label = SHARED.with(|s| {
-        s.borrow()
-            .as_ref()
-            .map(|s| s.lang.lock().unwrap().get(LABEL_KEYS[which]).to_string())
-    });
+    let label_key = LABEL_KEYS.get(which).copied().unwrap_or("");
+    let label = with_shared(|s| lock(&s.lang).get(label_key).to_string());
     if let Some(text) = label {
         if !text.is_empty() {
             let mask_dc = CreateCompatibleDC(screen_dc);
-            let (mask_dib, mask_bits) = dib_section(mask_dc, w, h);
+            let Some((mask_dib, mask_bits)) = dib_section(mask_dc, w, h) else {
+                let _ = DeleteDC(mask_dc);
+                let _ = DeleteDC(mem_dc);
+                let _ = DeleteObject(dib);
+                let _ = ReleaseDC(HWND::default(), screen_dc);
+                return;
+            };
             let old_mask = SelectObject(mask_dc, mask_dib);
             let black = CreateSolidBrush(COLORREF(0x000000));
             let _ = FillRect(

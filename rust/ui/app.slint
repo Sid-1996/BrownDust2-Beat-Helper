@@ -96,10 +96,14 @@ export component App inherits Window {
     in property <string> btn-overlay;
     in property <string> btn-restore;
     in property <string> btn-exit;
+    in property <string> btn-copy-diagnostics;
     in property <string> footer;
     // --- diagnostics (also from lang/*.ini) ---
     in property <string> hotkey-status;
     in property <string> lang-status;
+    in property <string> diag-title;
+    in property <string> diag-health;
+    in property <string> diag-events;
 
     // --- state ---
     in property <bool> running: false;
@@ -116,6 +120,7 @@ export component App inherits Window {
     callback language-changed(int);
     callback tolerance-changed(int);
     callback detect-changed(string, bool);
+    callback copy-diagnostics();
 
     VerticalLayout {
         padding: 16px;
@@ -285,6 +290,31 @@ export component App inherits Window {
                         text: root.tol-hint;
                         color: #7b8794;
                         font-size: 11px;
+                    }
+                }
+
+                // --- diagnostics ---
+                Card {
+                    vertical-stretch: 0;
+                    title: root.diag-title;
+                    Text {
+                        text: root.diag-health;
+                        color: #3a4658;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.diag-events;
+                        color: #7b8794;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalBox {
+                        height: 32px;
+                        Button {
+                            text: root.btn-copy-diagnostics;
+                            clicked => { root.copy-diagnostics(); }
+                        }
                     }
                 }
 

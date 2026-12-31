@@ -12,4 +12,13 @@ fn main() {
         std::env::set_var("SLINT_STYLE", "fluent-light");
     }
     slint_build::compile("ui/app.slint").unwrap();
+
+    // The toolchain the build was made with, for the diagnostic summary.
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    if let Ok(out) = std::process::Command::new(rustc).arg("-V").output() {
+        let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !version.is_empty() {
+            println!("cargo:rustc-env=BD2_RUSTC_VERSION={version}");
+        }
+    }
 }
