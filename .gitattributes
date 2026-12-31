@@ -1,0 +1,8 @@
+# Normalize line endings in the repository so the working tree, the CI
+# checkout and rustfmt always see the same bytes.
+* text=auto
+
+# Rust sources are checked out with LF on every platform: rustfmt's
+# line-ending handling is not uniform across files, and CI must not fail
+# only because the runner used CRLF.
+*.rs text eol=lf

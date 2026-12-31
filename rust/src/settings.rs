@@ -539,8 +539,10 @@ mod tests {
         assert!(raw.starts_with(&[0xFF, 0xFE]), "UTF-16 BOM lost");
         assert!(raw.len() % 2 == 0, "odd byte count");
         let units: Vec<u16> = raw[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         let out = String::from_utf16_lossy(&units);
         assert!(
@@ -579,13 +581,15 @@ mod tests {
         let path = scratch("new");
         let _ = std::fs::remove_file(&path);
 
-        let mut s = Settings::default();
-        s.left = Rect::new(1, 2, 3, 4);
-        s.right = Rect::new(5, 6, 7, 8);
-        s.rapid = Rect::new(9, 10, 11, 12);
-        s.variation = 25;
-        s.language = "en-US".into();
-        s.enable_pink = false;
+        let s = Settings {
+            left: Rect::new(1, 2, 3, 4),
+            right: Rect::new(5, 6, 7, 8),
+            rapid: Rect::new(9, 10, 11, 12),
+            variation: 25,
+            language: "en-US".into(),
+            enable_pink: false,
+            ..Default::default()
+        };
         s.save(&path).unwrap();
 
         let back = Settings::load(&path);
