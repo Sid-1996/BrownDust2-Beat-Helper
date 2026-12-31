@@ -78,24 +78,36 @@ impl Diagnostics {
     /// Publish an event: it goes into the history, into the file log and to
     /// every subscriber (the interface).
     pub fn publish(&self, event: Event) {
-        let record = ring::Record {
-            at_ms: event.at_ms,
-            kind: event.kind,
-            detail: event.detail.clone(),
-        };
-        {
-            let mut ring = lock(&self.ring);
-            ring.push(record);
-        }
-        {
-            let mut file = lock(&self.log);
-            if let Some(log) = file.as_mut() {
-                log.write_line(&format!(
-                    "{} [{}] {}",
-                    log::stamp(event.at_ms),
-                    event.kind.code(),
-                    event.detail
-                ));
+        // The events that only concern the interface (a toast, the list of
+        // the hotkeys, the hint about the administrator rights) are not
+        // written into the history: they would drown the failures.
+        if let Some(kind) = event.kind() {
+            let record = ring::Record {
+                at_ms: event.at_ms(),
+                kind,
+                detail: event.detail(),
+            };
+            {
+                let mut ring = lock(&self.ring);
+                ring.push(record);
+            }
+            {
+                let mut file = lock(&self.log);
+                if let Some(log) = file.as_mut() {
+                    // The file log names a failure by its code: the
+                    // message is written for the user, the code is
+                    // written to be searched for.
+                    let tag = match &event {
+                        Event::Error { code, .. } if !code.is_empty() => code.as_str(),
+                        _ => kind.code(),
+                    };
+                    log.write_line(&format!(
+                        "{} [{}] {}",
+                        log::stamp(event.at_ms()),
+                        tag,
+                        event.detail()
+                    ));
+                }
             }
         }
         {
@@ -183,7 +195,6 @@ pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::events::EventKind;
 
     #[test]
     fn the_events_are_kept_in_order() {
@@ -225,8 +236,8 @@ mod tests {
     fn a_subscriber_receives_the_events() {
         let d = Diagnostics::new();
         let rx = d.subscribe();
-        d.publish(Event::new(EventKind::Error, "boom"));
+        d.publish(Event::error("boom".into(), String::new(), "boom"));
         let event = rx.try_recv().expect("the event must arrive");
-        assert_eq!(event.detail, "boom");
+        assert_eq!(event.detail(), "boom");
     }
 }

@@ -1,7 +1,9 @@
 //! The worker thread: capture -> detect -> decide -> inject.
 //!
-//! This is the only place where the three layers meet. The decision itself
-//! lives in `core` and knows nothing about threads, DXGI or Windows.
+//! The worker is resident: it lives in the background from the start of
+//! the tool until the tool leaves, and the automation is switched on and
+//! off with commands. Nothing is spawned per toggle, so there is never a
+//! second worker and no race between two of them.
 //!
 //! Every ending of the worker goes through the key ledger: the normal
 //! stop, the error stop, the DXGI interruption and the panic (the panic
@@ -16,58 +18,58 @@ use crate::core::decision::{Decision, Event};
 use crate::core::detect::detect;
 use crate::core::profile::{PixelRegions, RuntimeProfile};
 use crate::core::types::{Action, Frame};
-use crate::engine::events::{Event as EngineEvent, EventKind};
+use crate::diagnostics::Diagnostics;
+use crate::engine::cancel::Cancellation;
+use crate::engine::command::Command;
+use crate::engine::events::Event as EngineEvent;
 use crate::error::{AppError, InjectError};
 use crate::inject::ledger::{KeyLedger, ReleaseGuard};
-use crate::state::Shared;
-use std::cell::RefCell;
-use std::sync::atomic::Ordering;
+use crate::lang::LangStore;
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::Threading::{
-    CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-};
 
-const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
 /// How many consecutive rejected key injections are needed before the user
 /// is warned. UIPI blocks every event of an elevated game, so a couple of
 /// failures is enough to be sure the input is not reaching the game.
 const INJECT_FAIL_THRESHOLD: u32 = 3;
 
+/// How long the worker waits before it opens the capture session again,
+/// after a failure.
+const RETRY_MS: u64 = 300;
+
+/// The longest the capture layer may wait in one piece.
+///
+/// The wait is cut into pieces of this size, so a stop is noticed within
+/// one piece — even while the capture layer waits for a frame.
+const CANCEL_SLICE_MS: u64 = 16;
+
 /// The environment variable that makes the worker replay a recorded
 /// fixture instead of capturing the desktop.
-const REPLAY_ENV: &str = "BD2_REPLAY_FIXTURE";
+pub const REPLAY_ENV: &str = "BD2_REPLAY_FIXTURE";
 
 /// Where the frames come from.
-enum Source {
+pub enum Source {
     /// The live desktop.
     Live(DxgiSource),
     /// A recorded fixture: a debugging aid that needs neither a game nor
     /// DXGI.
     Replay(FixtureSource),
+    /// A double the tests drive the worker with.
+    #[cfg(test)]
+    Double(Box<dyn FrameSource>),
 }
 
 impl Source {
     /// The settings the frames belong to. A recording knows its own
     /// settings; the live desktop uses the ones of the user.
-    fn effective_profile(&self, live: RuntimeProfile) -> RuntimeProfile {
+    fn effective_profile(&self, live: &RuntimeProfile) -> RuntimeProfile {
         match self {
-            Source::Live(_) => live,
+            Source::Live(_) => *live,
             Source::Replay(s) => *s.profile(),
+            #[cfg(test)]
+            Source::Double(_) => *live,
         }
-    }
-
-    /// Open the frame source: the recorded fixture when the environment
-    /// names one, the desktop otherwise.
-    fn start() -> Result<Source, CaptureError> {
-        if let Some(path) = std::env::var_os(REPLAY_ENV) {
-            return Ok(Source::Replay(FixtureSource::open(std::path::Path::new(
-                &path,
-            ))?));
-        }
-        DxgiSource::start().map(Source::Live)
     }
 }
 
@@ -80,50 +82,345 @@ impl FrameSource for Source {
         match self {
             Source::Live(s) => s.grab(regions, timeout_ms),
             Source::Replay(s) => s.grab(regions, timeout_ms),
+            #[cfg(test)]
+            Source::Double(s) => s.grab(regions, timeout_ms),
         }
     }
 }
 
-/// Entry point of the detector thread.
+/// Opens the capture session of the worker.
 ///
-/// Re-creates the duplication session if the desktop is lost (display mode
-/// change, fullscreen switch) while running.
-pub fn run(shared: Arc<Shared>, ledger: Arc<KeyLedger>) {
+/// The session is opened once and kept: switching the automation on and
+/// off does not rebuild it. The tests use their own opener.
+pub trait SourceOpener: Send + 'static {
+    /// Open a capture session.
+    fn open(&mut self) -> Result<Source, CaptureError>;
+}
+
+/// The opener of the live desktop — or of a recording, when the
+/// environment names one.
+pub struct EnvSourceOpener;
+
+impl SourceOpener for EnvSourceOpener {
+    fn open(&mut self) -> Result<Source, CaptureError> {
+        if let Some(path) = std::env::var_os(REPLAY_ENV) {
+            return Ok(Source::Replay(FixtureSource::open(std::path::Path::new(
+                &path,
+            ))?));
+        }
+        DxgiSource::start().map(Source::Live)
+    }
+}
+
+/// What the worker needs to do its work.
+pub struct WorkerContext {
+    /// The one way to the keyboard.
+    pub ledger: Arc<KeyLedger>,
+    /// The event stream: the only way out of the worker.
+    pub diag: Arc<Diagnostics>,
+    /// The language pack, for the messages of the failures.
+    pub lang: Arc<LangStore>,
+    /// The profile the worker starts with.
+    pub profile: Arc<RuntimeProfile>,
+}
+
+/// Run the worker until it is told to leave.
+///
+/// The worker waits for commands while nothing runs and does the work
+/// while the automation runs. A stop is noticed between two frames at the
+/// latest.
+pub fn run(
+    ctx: WorkerContext,
+    rx: Receiver<Command>,
+    cancel: Arc<Cancellation>,
+    opener: Box<dyn SourceOpener>,
+) {
     // The guard lets go of the keys when the worker ends — because the user
     // stopped it, because of an error, or because a panic unwound the
     // stack.
-    let _guard = ReleaseGuard::new(ledger.clone());
-    let mut interrupted = false;
-    while shared.running.load(Ordering::Acquire) {
-        let mut source = match Source::start() {
-            Ok(s) => {
-                // A fresh session is up: a later interruption is reported again.
-                interrupted = false;
-                s
+    let _guard = ReleaseGuard::new(ctx.ledger.clone());
+    let mut worker = Worker::new(ctx, cancel.clone(), opener);
+    loop {
+        // 1. The commands that are already there.
+        while let Ok(command) = rx.try_recv() {
+            if worker.handle_command(command) {
+                return;
             }
-            Err(e) => {
-                // The error stop: the capture session could not be opened.
-                on_capture_failure(&ledger, &e);
-                report_interrupted(&shared, &e, &mut interrupted);
-                sleep_ms(300);
-                continue;
+        }
+        if !worker.running {
+            // 2. Nothing to do: wait for the next command.
+            let command = match rx.recv() {
+                Ok(command) => command,
+                // The tool is leaving and nobody sends a command any more.
+                Err(_) => return,
+            };
+            if worker.handle_command(command) {
+                return;
             }
-        };
-        // A previous session may have left a key physically down when
-        // its duplication session died; never inherit that state.
-        ledger.release_all();
-        if let Err(e) = pump(&mut source, &shared, &ledger) {
-            // The duplication session died (display change, fullscreen
-            // switch). Release every held key right now instead of waiting
-            // for the retry delay, so a green hold cannot get stuck.
-            on_dxgi_interruption(&ledger, &e);
-            report_interrupted(&shared, &e, &mut interrupted);
-            sleep_ms(300);
+            continue;
+        }
+        // 3. The automation runs.
+        if cancel.is_cancelled() {
+            worker.stop();
+            continue;
+        }
+        worker.step();
+    }
+}
+
+/// The state of the worker.
+struct Worker {
+    /// What the worker needs to do its work.
+    ctx: WorkerContext,
+    /// The stop of the worker.
+    cancel: Arc<Cancellation>,
+    /// The profile the worker works with.
+    profile: Arc<RuntimeProfile>,
+    /// The state machine of the decision layer.
+    decision: Decision,
+    /// The capture session. It is opened once and kept.
+    source: Option<Source>,
+    /// The one that carries out the actions.
+    executor: Option<Executor>,
+    /// Whether the automation runs.
+    running: bool,
+    /// Whether the last interruption was already reported.
+    interrupted: bool,
+    /// The opener of the capture session.
+    opener: Box<dyn SourceOpener>,
+    /// The recorder of the frames (a debugging aid).
+    recorder: Recorder,
+    /// When the session began: the green grace period is measured
+    /// against it.
+    started: Instant,
+}
+
+impl Worker {
+    fn new(ctx: WorkerContext, cancel: Arc<Cancellation>, opener: Box<dyn SourceOpener>) -> Worker {
+        let profile = ctx.profile.clone();
+        Worker {
+            ctx,
+            cancel,
+            profile,
+            decision: Decision::new(),
+            source: None,
+            executor: None,
+            running: false,
+            interrupted: false,
+            opener,
+            recorder: Recorder::from_env(),
+            started: Instant::now(),
         }
     }
-    // The normal stop: the guard would do it as well, but the keys are
-    // released right here, without waiting for the guard.
-    ledger.release_all();
+
+    /// Handle one command. Returns true when the worker has to end.
+    fn handle_command(&mut self, command: Command) -> bool {
+        match command {
+            Command::Start => {
+                // A second start while the automation runs does nothing:
+                // there is only ever one worker.
+                if !self.running {
+                    self.start();
+                }
+            }
+            Command::Stop => {
+                self.cancel.cancel();
+                self.stop();
+            }
+            Command::UpdateProfile(profile) => self.profile = profile,
+            Command::Quit => {
+                self.cancel.cancel();
+                self.stop();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Start the automation.
+    fn start(&mut self) {
+        self.running = true;
+        // The stop of the last run must not stop this one.
+        self.cancel.reset();
+        // A fresh session: the state machine starts from the beginning.
+        self.decision = Decision::new();
+        self.started = Instant::now();
+        // A key of an earlier run may still be down: never inherit it.
+        self.ctx.ledger.release_all();
+        self.ctx.diag.publish(EngineEvent::status(true));
+    }
+
+    /// Stop the automation and let go of every key.
+    fn stop(&mut self) {
+        if !self.running {
+            return;
+        }
+        self.running = false;
+        // The normal stop: the guard would do it as well, but the keys are
+        // released right here, without waiting for the guard.
+        self.ctx.ledger.release_all();
+        self.ctx.diag.publish(EngineEvent::status(false));
+    }
+
+    /// One step of the automation: a frame, a decision, the actions.
+    fn step(&mut self) {
+        // The capture session is opened once and kept, so switching the
+        // automation on and off does not rebuild it.
+        if self.source.is_none() {
+            match self.opener.open() {
+                Ok(source) => {
+                    // A fresh session is up: a later interruption is
+                    // reported again.
+                    self.interrupted = false;
+                    self.ctx
+                        .diag
+                        .publish(EngineEvent::log("the capture session was opened"));
+                    self.executor = Some(Executor::new(
+                        self.ctx.ledger.clone(),
+                        self.cancel.clone(),
+                        self.ctx.diag.clone(),
+                        self.ctx.lang.clone(),
+                    ));
+                    self.recorder = Recorder::from_env();
+                    self.source = Some(source);
+                }
+                Err(e) => {
+                    // The error stop: the capture session could not be opened.
+                    on_capture_failure(&self.ctx.ledger, &e);
+                    self.report_interrupted(&e);
+                    // Wait before the next try — a stop cuts the wait
+                    // short, so the tool leaves at once.
+                    self.cancel.wait_timeout(Duration::from_millis(RETRY_MS));
+                    return;
+                }
+            }
+        }
+        // A recording knows its own settings: the frames of a fixture
+        // belong to the profile it was made with.
+        let profile = self
+            .source
+            .as_ref()
+            .map(|source| source.effective_profile(&self.profile))
+            .unwrap_or(*self.profile);
+        let needs_frame = self.decision.needs_frame();
+        let timeout_ms = self.decision.frame_timeout_ms(&profile);
+        let cancel = self.cancel.clone();
+        let event = if needs_frame {
+            let mut source = self.source.take().expect("the session is there");
+            // The frame is analysed right here, so the borrow of the
+            // capture session never outlives this block.
+            let outcome = with_frame(
+                &mut source,
+                &profile.regions,
+                timeout_ms,
+                &cancel,
+                |frame| {
+                    self.recorder.record(&profile, frame);
+                    self.ctx.diag.note_capture_ok();
+                    detect(frame, &profile)
+                },
+            );
+            let event = match outcome {
+                Ok(Some(observations)) => Event::Frame(observations),
+                // Nothing changed on screen: the last frame stands.
+                Ok(None) => Event::Timeout,
+                Err(e) => {
+                    // The duplication session died (display change,
+                    // fullscreen switch). Release every held key right now
+                    // instead of waiting for the retry delay, so a green
+                    // hold cannot get stuck.
+                    on_dxgi_interruption(&self.ctx.ledger, &e);
+                    self.report_interrupted(&e);
+                    // The session is dead: the next step opens a new one.
+                    self.cancel.wait_timeout(Duration::from_millis(RETRY_MS));
+                    return;
+                }
+            };
+            self.source = Some(source);
+            event
+        } else {
+            Event::Continue
+        };
+        let actions =
+            self.decision
+                .step(event, &profile, self.started.elapsed().as_micros() as u64);
+        if let Some(executor) = self.executor.as_mut() {
+            executor.execute(&actions);
+        }
+    }
+
+    /// Tell the user that the screen capture was interrupted. Reported once
+    /// per interruption so a failing session cannot spam the status line.
+    fn report_interrupted(&mut self, e: &CaptureError) {
+        if self.interrupted {
+            return;
+        }
+        self.interrupted = true;
+        self.ctx.diag.note_capture_error(e.to_string());
+        self.ctx
+            .diag
+            .publish(EngineEvent::capture_lost(e.to_string()));
+        let error = AppError::Capture(e.clone());
+        self.report_error(&error);
+    }
+
+    /// Show a failure: the message goes to the status line, the message and
+    /// the advice go into the diagnostics.
+    fn report_error(&self, error: &AppError) {
+        let (message, action) = {
+            let lg = self.ctx.lang.get();
+            error.texts(&lg)
+        };
+        self.ctx
+            .diag
+            .note_error(message.clone(), Some(action.clone()));
+        self.ctx
+            .diag
+            .publish(EngineEvent::error(message, action, error.code()));
+    }
+}
+
+/// Wait for a frame, but never longer than one piece.
+///
+/// The capture layer waits for a change on screen, which can take the
+/// whole frame timeout (100 ms). The wait is cut into pieces, so a stop
+/// is noticed within one piece — even while the capture layer waits.
+///
+/// The frame is handed to `use_frame` as soon as it arrives: the borrow
+/// of the capture session never outlives the call, so the session can be
+/// borrowed again in the next round.
+fn with_frame<R>(
+    source: &mut Source,
+    regions: &PixelRegions,
+    timeout_ms: u32,
+    cancel: &Cancellation,
+    use_frame: impl FnOnce(&Frame) -> R,
+) -> Result<Option<R>, CaptureError> {
+    if timeout_ms == 0 {
+        // The rapid sequence polls without waiting.
+        return match source.grab(regions, 0)? {
+            Some(frame) => Ok(Some(use_frame(frame))),
+            None => Ok(None),
+        };
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+    loop {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            // Nothing changed on screen within the time the capture layer
+            // may wait: the last frame stands.
+            return Ok(None);
+        }
+        let slice = remaining.as_millis().min(CANCEL_SLICE_MS as u128) as u32;
+        match source.grab(regions, slice)? {
+            Some(frame) => return Ok(Some(use_frame(frame))),
+            // Nothing yet: wait for the next piece.
+            None => continue,
+        }
+    }
 }
 
 /// The error stop of the worker: the capture session could not be opened.
@@ -140,60 +437,16 @@ pub fn on_dxgi_interruption(ledger: &KeyLedger, _error: &CaptureError) -> usize 
     ledger.release_all()
 }
 
-/// Tell the user that the screen capture was interrupted. Reported once per
-/// interruption so a failing session cannot spam the status line.
-fn report_interrupted(shared: &Arc<Shared>, e: &CaptureError, interrupted: &mut bool) {
-    if *interrupted {
-        return;
-    }
-    *interrupted = true;
-    shared.diag.note_capture_error(e.to_string());
-    shared.publish(EngineEvent::new(EventKind::CaptureLost, e.to_string()));
-    let error = AppError::Capture(e.clone());
-    shared.report_error(&error);
-}
-
-/// The main loop: grab a frame, decide what to do, do it.
-fn pump(source: &mut Source, shared: &Arc<Shared>, ledger: &KeyLedger) -> Result<(), CaptureError> {
-    let mut decision = Decision::new();
-    let start = Instant::now();
-    let mut recorder = Recorder::from_env();
-    let mut executor = Executor {
-        ledger,
-        shared,
-        inject_failures: 0,
-        input_blocked: false,
-        hit_ok: true,
-        last_key: None,
-    };
-    loop {
-        if !shared.running.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let profile = source.effective_profile(shared.profile());
-        let event = if decision.needs_frame() {
-            match source.grab(&profile.regions, decision.frame_timeout_ms(&profile))? {
-                Some(frame) => {
-                    recorder.record(&profile, frame);
-                    shared.diag.note_capture_ok();
-                    Event::Frame(detect(frame, &profile))
-                }
-                // Nothing changed on screen: the last frame stands.
-                None => Event::Timeout,
-            }
-        } else {
-            Event::Continue
-        };
-        let actions = decision.step(event, &profile, start.elapsed().as_micros() as u64);
-        executor.execute(&actions);
-    }
-}
-
 /// Carries out the actions the decision layer produced.
-struct Executor<'a> {
+pub struct Executor {
     /// The only way to the keyboard.
-    ledger: &'a KeyLedger,
-    shared: &'a Arc<Shared>,
+    ledger: Arc<KeyLedger>,
+    /// The stop of the worker: a batch is left as soon as it is asked for.
+    cancel: Arc<Cancellation>,
+    /// The event stream: the only way out.
+    diag: Arc<Diagnostics>,
+    /// The language pack, for the messages of the failures.
+    lang: Arc<LangStore>,
     /// Consecutive key injections Windows refused to send.
     inject_failures: u32,
     /// Set once the user has been warned about blocked input.
@@ -204,10 +457,38 @@ struct Executor<'a> {
     last_key: Option<u16>,
 }
 
-impl Executor<'_> {
+impl Executor {
+    /// An executor for the given ledger.
+    pub fn new(
+        ledger: Arc<KeyLedger>,
+        cancel: Arc<Cancellation>,
+        diag: Arc<Diagnostics>,
+        lang: Arc<LangStore>,
+    ) -> Executor {
+        Executor {
+            ledger,
+            cancel,
+            diag,
+            lang,
+            inject_failures: 0,
+            input_blocked: false,
+            hit_ok: true,
+            last_key: None,
+        }
+    }
+
     /// Perform the actions in order.
-    fn execute(&mut self, actions: &[Action]) {
+    pub fn execute(&mut self, actions: &[Action]) {
         for action in actions {
+            // A stop is noticed between two actions, so a rapid sequence
+            // does not run to the end after the user switched the
+            // automation off.
+            if self.cancel.is_cancelled() {
+                // Automation was switched off: let go of every key and
+                // skip the rest of this batch.
+                self.ledger.release_all();
+                return;
+            }
             match *action {
                 Action::KeyDown(vk) => {
                     self.last_key = Some(vk);
@@ -224,11 +505,13 @@ impl Executor<'_> {
                     let ok = self.ledger.tap(vk);
                     self.record(ok);
                 }
-                Action::Sleep(ms) => sleep_ms(ms as u32),
+                Action::Sleep(ms) => {
+                    // The sleep keeps its precision and is cut short by a
+                    // stop.
+                    self.cancel.sleep(Duration::from_millis(ms));
+                }
                 Action::CheckRunning => {
-                    if !self.shared.running.load(Ordering::Acquire) {
-                        // Automation was switched off: let go of every key
-                        // and skip the rest of this batch.
+                    if self.cancel.is_cancelled() {
                         self.ledger.release_all();
                         return;
                     }
@@ -255,66 +538,312 @@ impl Executor<'_> {
         }
         self.inject_failures += 1;
         self.hit_ok = false;
-        self.shared.diag.note_inject_failure();
+        self.diag.note_inject_failure();
         if self.inject_failures >= INJECT_FAIL_THRESHOLD && !self.input_blocked {
             self.input_blocked = true;
             let key = self
                 .last_key
                 .map(|vk| format!("0x{vk:02X}"))
                 .unwrap_or_default();
-            self.shared
-                .publish(EngineEvent::new(EventKind::InjectFailed, key));
+            self.diag.publish(EngineEvent::inject_failed(key));
             // The typed error carries the advice: an elevated game needs
             // the tool to run as administrator. The interface offers the
             // restart with administrator rights (the user has to press
             // the button; the tool never elevates itself).
-            self.shared.needs_admin.store(true, Ordering::Release);
+            self.diag.publish(EngineEvent::needs_admin());
             let error = AppError::Inject(InjectError::Blocked);
-            self.shared.report_error(&error);
+            self.report_error(&error);
         }
         false
     }
 
-    fn count_hit(&self) {
-        self.shared.hits.fetch_add(1, Ordering::Relaxed);
-        self.shared.diag.note_hit();
+    /// Count a hit and tell the world about it.
+    fn count_hit(&mut self) {
+        self.diag.note_hit();
         let detail = self
             .last_key
             .map(|vk| format!("0x{vk:02X}"))
             .unwrap_or_default();
-        self.shared
-            .publish(EngineEvent::new(EventKind::HitDetected, detail));
+        self.diag.publish(EngineEvent::hit(detail));
+    }
+
+    /// Show a failure.
+    fn report_error(&self, error: &AppError) {
+        let (message, action) = {
+            let lg = self.lang.get();
+            error.texts(&lg)
+        };
+        self.diag.note_error(message.clone(), Some(action.clone()));
+        self.diag
+            .publish(EngineEvent::error(message, action, error.code()));
     }
 }
 
-/// Sleep for `ms` with ~0.5 ms accuracy using a high-resolution waitable
-/// timer (plain `Sleep` is quantised to the 15.6 ms system tick).
-fn sleep_ms(ms: u32) {
-    thread_local! {
-        static TIMER: RefCell<Option<HANDLE>> = const { RefCell::new(None) };
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::profile::{CANONICAL_KEYS, VK_LEFT_TAP, VK_RIGHT_TAP};
+    use crate::core::types::Frame;
+    use crate::engine::Engine;
+    use crate::inject::InputInjector;
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+
+    /// An injector that remembers every event.
+    #[derive(Debug, Default)]
+    struct Mock {
+        events: Mutex<Vec<(u16, bool)>>,
     }
-    TIMER.with(|t| {
-        let mut slot = t.borrow_mut();
-        if slot.is_none() {
-            *slot = unsafe {
-                CreateWaitableTimerExW(
-                    None,
-                    None,
-                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                    TIMER_ALL_ACCESS,
-                )
-                .ok()
-            };
+
+    impl Mock {
+        /// How many key downs of that key the mock has seen.
+        fn downs_of(&self, vk: u16) -> usize {
+            self.events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|(k, down)| *k == vk && !*down)
+                .count()
         }
-        if let Some(handle) = slot.as_ref() {
-            unsafe {
-                let due = -(ms as i64) * 10_000; // 100 ns units, negative = relative
-                if SetWaitableTimer(*handle, &due, 0, None, None, false).is_ok() {
-                    WaitForSingleObject(*handle, u32::MAX);
-                    return;
+    }
+
+    impl InputInjector for Mock {
+        fn key_down(&self, vk: u16) -> bool {
+            self.events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((vk, false));
+            true
+        }
+
+        fn key_up(&self, vk: u16) -> bool {
+            self.events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((vk, true));
+            true
+        }
+    }
+
+    /// A capture session that shows a static screen.
+    struct StaticSource {
+        /// How long a grab blocks at the most.
+        block_ms: u64,
+    }
+
+    impl FrameSource for StaticSource {
+        fn grab(
+            &mut self,
+            _regions: &PixelRegions,
+            timeout_ms: u32,
+        ) -> Result<Option<&Frame>, CaptureError> {
+            // The double respects the timeout it is given, like the real
+            // capture layer does.
+            std::thread::sleep(Duration::from_millis(
+                timeout_ms.min(self.block_ms as u32) as u64
+            ));
+            Ok(None)
+        }
+    }
+
+    /// The opener of the static screen.
+    struct StaticOpener {
+        block_ms: u64,
+    }
+
+    impl SourceOpener for StaticOpener {
+        fn open(&mut self) -> Result<Source, CaptureError> {
+            Ok(Source::Double(Box::new(StaticSource {
+                block_ms: self.block_ms,
+            })))
+        }
+    }
+
+    /// Wait for the status of the session.
+    ///
+    /// The worker answers with a status event; the notes in between (the
+    /// capture session was opened) are of no interest here.
+    fn wait_for_status(events: &mpsc::Receiver<EngineEvent>, running: bool) -> EngineEvent {
+        loop {
+            let event = events
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the worker must answer");
+            if let EngineEvent::Status { running: state, .. } = event {
+                if state == running {
+                    return event;
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(ms as u64));
-    });
+    }
+
+    /// Wait for a status event, but not longer than `timeout`.
+    ///
+    /// `None` means no status arrived in time. The notes in between (the
+    /// capture session was opened) do not count.
+    fn status_within(
+        events: &mpsc::Receiver<EngineEvent>,
+        timeout: Duration,
+    ) -> Option<EngineEvent> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            let Ok(event) = events.recv_timeout(left) else {
+                return None;
+            };
+            if matches!(event, EngineEvent::Status { .. }) {
+                return Some(event);
+            }
+        }
+    }
+
+    fn lang_store() -> Arc<LangStore> {
+        LangStore::new(
+            crate::lang::Lang::load(std::path::Path::new("does-not-exist"), "en-US"),
+            std::path::PathBuf::from("does-not-exist"),
+        )
+    }
+
+    fn context(ledger: Arc<KeyLedger>, diag: Arc<Diagnostics>) -> WorkerContext {
+        WorkerContext {
+            ledger,
+            diag,
+            lang: lang_store(),
+            profile: Arc::new(RuntimeProfile::default()),
+        }
+    }
+
+    #[test]
+    fn a_second_start_does_not_start_a_second_session() {
+        let diag = Arc::new(Diagnostics::new());
+        let events = diag.subscribe();
+        let ledger = Arc::new(KeyLedger::new(Arc::new(Mock::default()), &CANONICAL_KEYS));
+        let engine = Engine::start_with(
+            context(ledger, diag.clone()),
+            Box::new(StaticOpener { block_ms: 5 }),
+        )
+        .expect("the worker must start");
+
+        engine.send(Command::Start);
+        let first = wait_for_status(&events, true);
+        assert!(
+            matches!(first, EngineEvent::Status { running: true, .. }),
+            "the worker must start: {first:?}"
+        );
+
+        // A second start while it runs must not start a second worker.
+        engine.send(Command::Start);
+        assert!(
+            status_within(&events, Duration::from_millis(300)).is_none(),
+            "there must be no second session"
+        );
+
+        engine.shutdown();
+    }
+
+    #[test]
+    fn a_stop_ends_the_session_at_once() {
+        let diag = Arc::new(Diagnostics::new());
+        let events = diag.subscribe();
+        let mock = Arc::new(Mock::default());
+        let ledger = Arc::new(KeyLedger::new(mock.clone(), &CANONICAL_KEYS));
+        let engine = Engine::start_with(
+            context(ledger, diag.clone()),
+            Box::new(StaticOpener { block_ms: 5 }),
+        )
+        .expect("the worker must start");
+
+        engine.send(Command::Start);
+        let _ = wait_for_status(&events, true);
+
+        let start = Instant::now();
+        engine.stop();
+        let stopped = wait_for_status(&events, false);
+        assert!(
+            matches!(stopped, EngineEvent::Status { running: false, .. }),
+            "the worker must stop: {stopped:?}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_millis(50),
+            "the stop must be at once: {:?}",
+            start.elapsed()
+        );
+
+        engine.shutdown();
+    }
+
+    #[test]
+    fn the_worker_ends_when_it_is_told_to_quit() {
+        let diag = Arc::new(Diagnostics::new());
+        let ledger = Arc::new(KeyLedger::new(Arc::new(Mock::default()), &CANONICAL_KEYS));
+        let engine = Engine::start_with(
+            context(ledger, diag.clone()),
+            Box::new(StaticOpener { block_ms: 5 }),
+        )
+        .expect("the worker must start");
+        engine.send(Command::Start);
+        engine.shutdown();
+        // The thread is gone: the join inside `shutdown` would have hung.
+    }
+
+    #[test]
+    fn a_stop_in_the_middle_of_a_rapid_sequence_releases_the_keys() {
+        let mock = Arc::new(Mock::default());
+        let ledger = Arc::new(KeyLedger::new(mock.clone(), &CANONICAL_KEYS));
+        let cancel = Arc::new(Cancellation::new());
+        let diag = Arc::new(Diagnostics::new());
+        let mut executor = Executor::new(ledger.clone(), cancel.clone(), diag, lang_store());
+
+        // A batch like the rapid sequence: press, wait, press, wait.
+        let actions = vec![
+            Action::KeyDown(VK_LEFT_TAP),
+            Action::Sleep(200),
+            Action::KeyDown(VK_RIGHT_TAP),
+            Action::Sleep(200),
+        ];
+        // The stop arrives while the first sleep runs.
+        let thread_cancel = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            thread_cancel.cancel();
+        });
+        executor.execute(&actions);
+        handle.join().expect("the stopper must not panic");
+
+        assert!(
+            ledger.held().is_empty(),
+            "every key must be let go: {:?}",
+            ledger.held()
+        );
+        assert_eq!(
+            mock.downs_of(VK_RIGHT_TAP),
+            0,
+            "the batch must be left at the stop"
+        );
+    }
+
+    #[test]
+    fn the_worker_publishes_the_status_of_the_session() {
+        let diag = Arc::new(Diagnostics::new());
+        let events = diag.subscribe();
+        let ledger = Arc::new(KeyLedger::new(Arc::new(Mock::default()), &CANONICAL_KEYS));
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(Cancellation::new());
+        let worker_cancel = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            run(
+                context(ledger, diag),
+                rx,
+                worker_cancel,
+                Box::new(StaticOpener { block_ms: 5 }),
+            )
+        });
+        tx.send(Command::Start).expect("the command must arrive");
+        let started = wait_for_status(&events, true);
+        assert!(matches!(started, EngineEvent::Status { running: true, .. }));
+        tx.send(Command::Quit).expect("the command must arrive");
+        handle.join().expect("the worker must end");
+    }
 }

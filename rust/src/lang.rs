@@ -6,8 +6,8 @@
 //! so the diagnostics panel can name it.
 
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// Shown when no language pack could be read at all. The pack cannot
 /// provide its own wording in that case, so only the file to restore is
@@ -122,6 +122,7 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "report_hotkeys",
     "report_inject_failures",
     "report_language",
+    "report_log",
     "report_none",
     "report_off",
     "report_on",
@@ -248,11 +249,13 @@ impl Lang {
 
     /// Add or replace one entry. Used by the tests and by the fallback of
     /// a pack that has to be completed.
+    #[allow(dead_code)]
     pub fn insert(&mut self, key: &str, value: &str) {
         self.entries.insert(key.to_string(), value.to_string());
     }
 
     /// The keys the interface asked for but the pack does not hold.
+    #[allow(dead_code)]
     pub fn missing_keys(&self) -> Vec<String> {
         self.missing
             .lock()
@@ -312,6 +315,52 @@ pub fn list(lang_dir: &Path) -> Vec<(String, String)> {
     }
     out.sort();
     out
+}
+
+/// The language pack of the running tool.
+///
+/// The pack is replaced as a whole: the readers take the pack of the
+/// moment and work with it, so a reader never sees a half-loaded pack.
+pub struct LangStore {
+    current: Mutex<Arc<Lang>>,
+    /// The directory the packs live in.
+    dir: PathBuf,
+}
+
+impl LangStore {
+    /// The pack of the tool.
+    pub fn new(lang: Lang, dir: PathBuf) -> Arc<LangStore> {
+        Arc::new(LangStore {
+            current: Mutex::new(Arc::new(lang)),
+            dir,
+        })
+    }
+
+    /// The pack of the moment.
+    pub fn get(&self) -> Arc<Lang> {
+        lock(&self.current).clone()
+    }
+
+    /// Replace the pack: the user picked another language.
+    ///
+    /// The keys the new pack does not hold are taken out of it and handed
+    /// back, so the diagnostics can name them.
+    pub fn replace(&self, lang: Lang) -> Vec<String> {
+        let mut lang = lang;
+        let missing = lang.take_missing();
+        *lock(&self.current) = Arc::new(lang);
+        missing
+    }
+
+    /// The directory the packs live in.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+/// Lock a mutex, taking the data of a poisoned one instead of panicking.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]

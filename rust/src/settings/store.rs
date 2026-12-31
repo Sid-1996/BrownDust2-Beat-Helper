@@ -14,7 +14,16 @@ use crate::settings::model::Settings;
 /// Read the settings file.
 pub fn load(path: &Path) -> Result<Settings, SettingsError> {
     let text = std::fs::read_to_string(path).map_err(|e| SettingsError::Io(e.to_string()))?;
-    toml::from_str(&text).map_err(|e| SettingsError::Parse(e.to_string()))
+    let settings: Settings =
+        toml::from_str(&text).map_err(|e| SettingsError::Parse(e.to_string()))?;
+    if settings.schema_version > crate::settings::model::SCHEMA_VERSION {
+        // The file was written by a newer build of the tool: this build
+        // must not write it back.
+        return Err(SettingsError::SchemaTooNew(
+            settings.schema_version.to_string(),
+        ));
+    }
+    Ok(settings)
 }
 
 /// Write the settings file.

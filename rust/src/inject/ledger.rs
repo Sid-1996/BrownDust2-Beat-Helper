@@ -17,7 +17,7 @@
 
 use crate::inject::InputInjector;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// How many keys can be down at the same time.
 const MAX_HELD: usize = 8;
@@ -159,35 +159,6 @@ impl KeyLedger {
     }
 }
 
-/// The ledger of the running tool.
-///
-/// The interface thread (the user pressed "stop") and the panic hook (the
-/// tool crashed) both need it, so it is registered once here.
-static ACTIVE: Mutex<Option<Arc<KeyLedger>>> = Mutex::new(None);
-
-/// Register the ledger of the running tool.
-pub fn install(ledger: Arc<KeyLedger>) {
-    let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-    *active = Some(ledger);
-}
-
-/// The ledger of the running tool, if there is one.
-pub fn active() -> Option<Arc<KeyLedger>> {
-    let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-    active.clone()
-}
-
-/// Release every key through the registered ledger.
-///
-/// This is the one release path the rest of the tool uses; it never sends
-/// a key event of its own.
-pub fn release_all_active() -> usize {
-    match active() {
-        Some(ledger) => ledger.release_all(),
-        None => 0,
-    }
-}
-
 /// Releases the keys when it is dropped.
 ///
 /// The worker holds one of these: when the worker ends — normally, because
@@ -215,10 +186,11 @@ impl Drop for ReleaseGuard {
 /// The hook does the minimum: it lets go of the keys and writes one line
 /// into the log. No interface work, no lock that a panicking thread could
 /// be holding.
-pub fn install_panic_hook() {
+pub fn install_panic_hook(ledger: Arc<KeyLedger>) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let released = release_all_active();
+        // The one release path: the panic lets go of every key.
+        let released = ledger.release_all();
         crate::diagnostics::log::append_line(
             crate::engine::events::now_ms(),
             &format!("panic: {info} (released {released} key(s))"),
@@ -231,6 +203,7 @@ pub fn install_panic_hook() {
 mod tests {
     use super::*;
     use crate::core::profile::{VK_LEFT_ALT, VK_LEFT_TAP, VK_RIGHT_ALT, VK_RIGHT_TAP};
+    use std::sync::Mutex;
 
     /// The tests share the one registered ledger, so they run one after the
     /// other.
@@ -310,7 +283,6 @@ mod tests {
         let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let mock = Arc::new(Mock::default());
         let ledger = ledger_with(mock.clone());
-        install(ledger.clone());
         ledger.press(VK_LEFT_TAP);
         ledger.press(VK_RIGHT_TAP);
         // The normal stop of the worker.
@@ -324,7 +296,6 @@ mod tests {
         let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let mock = Arc::new(Mock::default());
         let ledger = ledger_with(mock.clone());
-        install(ledger.clone());
         ledger.press(VK_LEFT_TAP);
         ledger.press(VK_RIGHT_TAP);
         // The error stop of the worker: the capture session could not be
@@ -339,7 +310,6 @@ mod tests {
         let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let mock = Arc::new(Mock::default());
         let ledger = ledger_with(mock.clone());
-        install(ledger.clone());
         ledger.press(VK_LEFT_TAP);
         ledger.press(VK_RIGHT_TAP);
         // The DXGI interruption of the worker: the session died while the
@@ -357,14 +327,13 @@ mod tests {
         let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let mock = Arc::new(Mock::default());
         let ledger = ledger_with(mock.clone());
-        install(ledger.clone());
         // The crash line of the hook goes into a scratch directory, not
         // into the log of the user.
         let dir = std::env::temp_dir().join(format!("bd2-panic-log-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::env::set_var(crate::diagnostics::log::LOG_DIR_ENV, &dir);
-        install_panic_hook();
+        install_panic_hook(ledger.clone());
         ledger.press(VK_LEFT_TAP);
         ledger.press(VK_RIGHT_TAP);
         let result = std::panic::catch_unwind(|| {

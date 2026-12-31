@@ -13,13 +13,17 @@
 //! unwinding — the keys would stay down. So there is no `unwrap` here,
 //! every failure is reported to the diagnostics layer, and the window
 //! procedures catch a panic as a last resort.
+//!
+//! The thread owns the hotkey registry and the overlay windows. It talks
+//! to the rest of the tool through the actions (the commands) and the
+//! event stream (the events); it reads nothing but its own state.
 
-use crate::actions;
-use crate::engine::events::{Event, EventKind};
+use crate::actions::Actions;
+use crate::engine::events::{Event, HotkeyInfo};
 use crate::error::{AppError, HotkeyError};
 use crate::settings::model::HotkeyAction;
-use crate::state::{lock, HotkeyInfo, Shared};
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -36,35 +40,55 @@ pub const MSG_SYNC_OVERLAYS: u32 = WM_APP + 2;
 const CORNER: i32 = 18; // resize handle size
 const LABEL_KEYS: [&str; 3] = ["left_button", "right_button", "rapid_hit"];
 
-thread_local! {
-    static SHARED: RefCell<Option<Arc<Shared>>> = const { RefCell::new(None) };
-    static OVERLAYS: RefCell<[Option<HWND>; 3]> = const { RefCell::new([None; 3]) };
-    static ULW_UPDATING: RefCell<bool> = const { RefCell::new(false) };
-    /// The action of every registered hotkey, by its id.
-    static HOTKEY_ACTIONS: RefCell<Vec<HotkeyAction>> = const { RefCell::new(Vec::new()) };
+/// The platform thread of the tool.
+///
+/// The handle of the message window lives here, so the interface can ask
+/// the platform thread to do something without knowing anything about it.
+pub struct Platform {
+    /// The message window of the platform thread.
+    hwnd: AtomicI64,
 }
 
-/// Ask the overlay thread to run a message (thread-safe).
-pub fn post(s: &Shared, msg: u32) {
-    let hwnd = s.win_hwnd.load(std::sync::atomic::Ordering::Acquire);
-    if hwnd != 0 {
-        unsafe {
-            let _ = PostMessageW(
-                HWND(hwnd as *mut core::ffi::c_void),
-                msg,
-                WPARAM(0),
-                LPARAM(0),
-            );
+impl Platform {
+    /// The platform of a tool that has not started its thread yet.
+    pub fn new() -> Arc<Platform> {
+        Arc::new(Platform {
+            hwnd: AtomicI64::new(0),
+        })
+    }
+
+    /// Ask the platform thread to run a message (thread-safe).
+    pub fn post(&self, msg: u32) {
+        let hwnd = self.hwnd.load(Ordering::Acquire);
+        if hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd as *mut core::ffi::c_void),
+                    msg,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
         }
     }
 }
 
-/// Run a function with the shared state.
+thread_local! {
+    static ACTIONS: RefCell<Option<Arc<Actions>>> = const { RefCell::new(None) };
+    static OVERLAYS: RefCell<[Option<HWND>; 3]> = const { RefCell::new([None; 3]) };
+    static ULW_UPDATING: RefCell<bool> = const { RefCell::new(false) };
+    /// The action of every registered hotkey, by its id.
+    static HOTKEY_ACTIONS: RefCell<Vec<HotkeyAction>> = const { RefCell::new(Vec::new()) };
+    /// Whether the overlays are on screen.
+    static OVERLAY_VISIBLE: RefCell<bool> = const { RefCell::new(false) };
+}
+
+/// Run a function with the actions.
 ///
-/// The state is not there yet while the thread starts up, so the result is
-/// optional: nothing may assume it is there.
-fn with_shared<R>(f: impl FnOnce(&Arc<Shared>) -> R) -> Option<R> {
-    SHARED.with(|s| s.borrow().as_ref().map(f))
+/// The actions are not there yet while the thread starts up, so the result
+/// is optional: nothing may assume it is there.
+fn with_actions<R>(f: impl FnOnce(&Arc<Actions>) -> R) -> Option<R> {
+    ACTIONS.with(|a| a.borrow().as_ref().map(f))
 }
 
 /// The instance handle of this program.
@@ -72,11 +96,12 @@ fn module_handle() -> Option<HINSTANCE> {
     unsafe { GetModuleHandleW(None).ok() }.map(|h| HINSTANCE(h.0))
 }
 
-pub fn start(shared: Arc<Shared>) {
-    let reporter = shared.clone();
+/// Start the platform thread.
+pub fn start(platform: Arc<Platform>, actions: Arc<Actions>) {
+    let reporter = actions.clone();
     let spawned = std::thread::Builder::new()
         .name("hotkeys".into())
-        .spawn(move || unsafe { thread_main(shared) });
+        .spawn(move || unsafe { thread_main(platform, actions) });
     if let Err(e) = spawned {
         // Without the thread there are no hotkeys and no overlays, but the
         // tool still runs.
@@ -86,10 +111,10 @@ pub fn start(shared: Arc<Shared>) {
     }
 }
 
-unsafe fn thread_main(shared: Arc<Shared>) {
-    SHARED.with(|s| *s.borrow_mut() = Some(shared.clone()));
+unsafe fn thread_main(platform: Arc<Platform>, actions: Arc<Actions>) {
+    ACTIONS.with(|a| *a.borrow_mut() = Some(actions.clone()));
     let Some(hinst) = module_handle() else {
-        shared.report_error(&AppError::Hotkey(HotkeyError::Unavailable {
+        actions.report_error(&AppError::Hotkey(HotkeyError::Unavailable {
             reason: "the module handle could not be read".into(),
         }));
         return;
@@ -103,7 +128,7 @@ unsafe fn thread_main(shared: Arc<Shared>) {
         ..Default::default()
     }) == 0
     {
-        shared.report_error(&AppError::Hotkey(HotkeyError::Unavailable {
+        actions.report_error(&AppError::Hotkey(HotkeyError::Unavailable {
             reason: "the window class could not be registered".into(),
         }));
         return;
@@ -134,23 +159,23 @@ unsafe fn thread_main(shared: Arc<Shared>) {
     ) {
         Ok(hwnd) => hwnd,
         Err(e) => {
-            shared.report_error(&AppError::Hotkey(HotkeyError::Unavailable {
+            actions.report_error(&AppError::Hotkey(HotkeyError::Unavailable {
                 reason: e.to_string(),
             }));
             return;
         }
     };
-    shared
-        .win_hwnd
-        .store(hwnd.0 as isize as i64, std::sync::atomic::Ordering::Release);
+    platform
+        .hwnd
+        .store(hwnd.0 as isize as i64, Ordering::Release);
 
     // The hotkeys come from the settings: every action has a small list
     // of keys to pick from and may be switched off completely.
     let mods = HOT_KEY_MODIFIERS(MOD_NOREPEAT.0);
     let mut infos: Vec<HotkeyInfo> = Vec::new();
-    let mut actions: Vec<HotkeyAction> = Vec::new();
-    for (action, candidate) in shared.hotkey_plan() {
-        let id = actions.len() as i32 + 1;
+    let mut hotkey_actions: Vec<HotkeyAction> = Vec::new();
+    for (action, candidate) in actions.settings.hotkey_plan() {
+        let id = hotkey_actions.len() as i32 + 1;
         let name = candidate.key.as_str();
         let info = match RegisterHotKey(hwnd, id, mods, candidate.vk) {
             Ok(()) => HotkeyInfo {
@@ -163,13 +188,32 @@ unsafe fn thread_main(shared: Arc<Shared>) {
                 let code = e.code().0 as u32;
                 let text = format!("0x{code:08X}");
                 let message = {
-                    let lg = lock(&shared.lang);
+                    let lg = actions.lang.get();
                     lg.format(
                         "tooltip_hotkey_failed",
                         &[("key", name), ("error", text.as_str())],
                     )
                 };
-                shared.publish(Event::new(EventKind::HotkeyChanged, message));
+                actions
+                    .diag
+                    .publish(Event::hotkey_failed(name.to_string(), message));
+                // The diagnostics know why the key could not be taken: the
+                // typed error names the case.
+                let error = if code == 0x8007_0581 {
+                    AppError::Hotkey(HotkeyError::AlreadyRegistered {
+                        key: name.to_string(),
+                    })
+                } else {
+                    AppError::Hotkey(HotkeyError::AccessDenied {
+                        key: name.to_string(),
+                        code,
+                    })
+                };
+                let (failure, advice) = {
+                    let lg = actions.lang.get();
+                    error.texts(&lg)
+                };
+                actions.diag.note_error(failure, Some(advice));
                 HotkeyInfo {
                     key: candidate.key.clone(),
                     ok: false,
@@ -178,17 +222,17 @@ unsafe fn thread_main(shared: Arc<Shared>) {
                 }
             }
         };
-        actions.push(action);
+        hotkey_actions.push(action);
         infos.push(info);
     }
     // The actions that are switched off are shown as such, so the user
     // sees that the key does nothing on purpose.
     for action in HotkeyAction::ALL {
-        if actions.contains(&action) {
+        if hotkey_actions.contains(&action) {
             continue;
         }
         let key = {
-            let settings = lock(&shared.settings);
+            let settings = actions.settings.current();
             settings
                 .hotkey(action)
                 .and_then(|b| b.selected_candidate())
@@ -202,17 +246,16 @@ unsafe fn thread_main(shared: Arc<Shared>) {
             enabled: false,
         });
     }
-    HOTKEY_ACTIONS.with(|a| *a.borrow_mut() = actions.clone());
+    HOTKEY_ACTIONS.with(|a| *a.borrow_mut() = hotkey_actions.clone());
     // The result is shown in the UI (and as a toast when a hotkey is
     // missing): a release build has no console, so the event stream is
     // the only way out.
     {
         let failed: Vec<HotkeyInfo> = infos.iter().filter(|i| !i.ok).cloned().collect();
-        *lock(&shared.hotkeys) = infos;
-        shared.refresh();
+        actions.diag.publish(Event::hotkeys(infos));
         if !failed.is_empty() {
             let msg = {
-                let lg = lock(&shared.lang);
+                let lg = actions.lang.get();
                 failed
                     .iter()
                     .map(|i| {
@@ -227,7 +270,7 @@ unsafe fn thread_main(shared: Arc<Shared>) {
                     .collect::<Vec<_>>()
                     .join(" ")
             };
-            shared.toast(msg);
+            actions.diag.publish(Event::toast(msg));
         }
     }
 
@@ -236,7 +279,7 @@ unsafe fn thread_main(shared: Arc<Shared>) {
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    for id in 1..=actions.len() {
+    for id in 1..=hotkey_actions.len() {
         let _ = UnregisterHotKey(hwnd, id as i32);
     }
 }
@@ -264,21 +307,21 @@ unsafe extern "system" fn hotkey_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 unsafe fn hotkey_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_HOTKEY => {
-            let _ = with_shared(|s| {
+            let _ = with_actions(|a| {
                 let action =
                     HOTKEY_ACTIONS.with(|a| a.borrow().get(wp.0.saturating_sub(1)).copied());
                 match action {
-                    Some(HotkeyAction::RestoreDefaults) => actions::restore_defaults(s),
-                    Some(HotkeyAction::ToggleOverlay) => toggle_overlays(s),
-                    Some(HotkeyAction::ToggleAutomation) => actions::toggle_automation(s),
-                    Some(HotkeyAction::Exit) => actions::safe_exit(s),
+                    Some(HotkeyAction::RestoreDefaults) => a.restore_defaults(),
+                    Some(HotkeyAction::ToggleOverlay) => toggle_overlays(a),
+                    Some(HotkeyAction::ToggleAutomation) => a.toggle_automation(),
+                    Some(HotkeyAction::Exit) => a.safe_exit(),
                     None => {}
                 }
             });
             LRESULT(0)
         }
         MSG_TOGGLE_OVERLAYS => {
-            let _ = with_shared(toggle_overlays);
+            let _ = with_actions(toggle_overlays);
             LRESULT(0)
         }
         MSG_SYNC_OVERLAYS => {
@@ -367,7 +410,7 @@ unsafe fn overlay_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             LRESULT(0)
         }
         WM_WINDOWPOSCHANGED => {
-            // live: the detector reads settings every frame, so the box follows the drag
+            // live: the detector reads the settings every frame, so the box follows the drag
             commit_rect(hwnd, false);
             // Layered content is bound to the pixel size: repaint the whole
             // bitmap on every move/resize step (this also prevents stale
@@ -385,15 +428,19 @@ unsafe fn overlay_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
 
 /// Record a failure of the window layer in the diagnostics.
 fn record_window_failure(detail: &str) {
-    if let Some(shared) = with_shared(|s| s.clone()) {
-        shared.publish(Event::new(EventKind::Error, detail.to_string()));
+    if let Some(actions) = with_actions(|a| a.clone()) {
+        actions.diag.publish(Event::error(
+            detail.to_string(),
+            String::new(),
+            "window_failure",
+        ));
     }
 }
 
-fn toggle_overlays(s: &Arc<Shared>) {
-    use std::sync::atomic::Ordering;
-    let show = !s.overlay_visible.load(Ordering::Acquire);
-    s.overlay_visible.store(show, Ordering::Release);
+/// Show or hide the overlays.
+fn toggle_overlays(actions: &Arc<Actions>) {
+    let show = !OVERLAY_VISIBLE.with(|v| *v.borrow());
+    OVERLAY_VISIBLE.with(|v| *v.borrow_mut() = show);
     if !show {
         OVERLAYS.with(|o| {
             for slot in o.borrow_mut().iter_mut() {
@@ -404,8 +451,8 @@ fn toggle_overlays(s: &Arc<Shared>) {
                 }
             }
         });
-        if !s.save() {
-            s.toast(lock(&s.lang).get("tooltip_settings_save_fail").to_string());
+        if !actions.settings.save() {
+            actions.toast("tooltip_settings_save_fail");
         }
     } else {
         sync_overlays();
@@ -415,22 +462,22 @@ fn toggle_overlays(s: &Arc<Shared>) {
     } else {
         "tooltip_overlay_hide"
     };
-    let text = lock(&s.lang).get(key).to_string();
-    s.toast(text);
+    let text = actions.lang.get().get(key).to_string();
+    actions.diag.publish(Event::toast(text));
 }
 
 /// Create missing overlays and move all three to the current settings rects.
 fn sync_overlays() {
-    let Some(s) = with_shared(|s| s.clone()) else {
+    let Some(actions) = with_actions(|a| a.clone()) else {
         return;
     };
-    if !s.overlay_visible.load(std::sync::atomic::Ordering::Acquire) {
+    if !OVERLAY_VISIBLE.with(|v| *v.borrow()) {
         return;
     }
     // The regions of the settings, resolved for the screen in front of
     // the user: the overlay shows the very same pixels the detector reads.
     let rects = {
-        let regions = s.regions();
+        let regions = actions.settings.regions();
         [regions.left, regions.right, regions.rapid]
     };
     OVERLAYS.with(|o| {
@@ -438,9 +485,10 @@ fn sync_overlays() {
             if slot.is_none() {
                 *slot = unsafe { create_overlay(i) };
                 if slot.is_none() {
-                    s.publish(Event::new(
-                        EventKind::Error,
+                    actions.diag.publish(Event::error(
                         "the detection overlay could not be created".to_string(),
+                        String::new(),
+                        "overlay_failed",
                     ));
                 }
             }
@@ -498,34 +546,29 @@ fn commit_rect(hwnd: HWND, save: bool) {
         let _ = GetWindowRect(hwnd, &mut rc);
     }
     let rect = crate::core::geometry::Rect::new(rc.left, rc.top, rc.right, rc.bottom);
-    let Some(s) = with_shared(|s| s.clone()) else {
+    let Some(actions) = with_actions(|a| a.clone()) else {
         return;
     };
     {
         // The pixels of the window become fractions of the screen, so the
         // region keeps its place when the resolution changes.
-        let display = s.display;
+        let display = actions.settings.display();
         let norm =
             crate::settings::model::NormRect::from_pixels(rect, display.width, display.height);
-        let mut settings = lock(&s.settings).clone();
-        if let Some(profile) = settings.active_mut() {
-            match which {
-                0 => profile.regions.left = norm,
-                1 => profile.regions.right = norm,
-                _ => profile.regions.rapid = norm,
+        actions.update_settings(|settings| {
+            if let Some(profile) = settings.active_mut() {
+                match which {
+                    0 => profile.regions.left = norm,
+                    1 => profile.regions.right = norm,
+                    _ => profile.regions.rapid = norm,
+                }
             }
-        }
-        s.apply_settings(settings);
+        });
     }
     if save {
-        s.mark_legacy_dirty();
-        if !s.save() {
-            s.toast(lock(&s.lang).get("tooltip_settings_save_fail").to_string());
-        }
-    }
-    if save {
+        actions.save_settings();
         let msg = {
-            let lg = lock(&s.lang);
+            let lg = actions.lang.get();
             let key = if which == 2 {
                 "rapid_hit"
             } else if which == 0 {
@@ -536,7 +579,7 @@ fn commit_rect(hwnd: HWND, save: bool) {
             lg.get("tooltip_position_updated")
                 .replace("{desc}", lg.get(key))
         };
-        s.toast(msg);
+        actions.diag.publish(Event::toast(msg));
     }
 }
 
@@ -621,7 +664,7 @@ unsafe fn update_layered_overlay_inner(hwnd: HWND) {
                 brush,
             );
             for y in y0.max(0)..y1.min(h) {
-                for x in x0.max(0)..x1.min(w) {
+                for x in x0.max(0)..x1.min(h) {
                     px[((y * w + x) as usize) * 4 + 3] = 255;
                 }
             }
@@ -650,7 +693,7 @@ unsafe fn update_layered_overlay_inner(hwnd: HWND) {
     // centred label (lime) drawn into a mask, then composited premultiplied
     let which = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize;
     let label_key = LABEL_KEYS.get(which).copied().unwrap_or("");
-    let label = with_shared(|s| lock(&s.lang).get(label_key).to_string());
+    let label = with_actions(|a| a.lang.get().get(label_key).to_string());
     if let Some(text) = label {
         if !text.is_empty() {
             let mask_dc = CreateCompatibleDC(screen_dc);

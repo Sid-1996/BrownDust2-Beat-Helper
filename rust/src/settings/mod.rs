@@ -13,6 +13,7 @@
 pub mod legacy_ini;
 pub mod model;
 pub mod paths;
+pub mod service;
 pub mod store;
 
 use std::path::Path;

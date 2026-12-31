@@ -36,6 +36,8 @@ pub struct Summary {
     pub profile: String,
     /// The last events.
     pub events: Vec<Record>,
+    /// The file the events are written to.
+    pub log_path: Option<String>,
 }
 
 /// Build the summary as plain text.
@@ -82,6 +84,9 @@ pub fn build(lang: &Lang, s: &Summary) -> String {
         &held_line(lang, &s.held_keys),
     );
     push_line(&mut out, lang.get("report_profile"), &s.profile);
+    if let Some(path) = &s.log_path {
+        push_line(&mut out, lang.get("report_log"), path);
+    }
 
     out.push('\n');
     out.push_str(lang.get("report_events"));
@@ -173,6 +178,7 @@ mod tests {
             ("report_held_keys", "held"),
             ("report_profile", "profile"),
             ("report_events", "events"),
+            ("report_log", "log file"),
             ("report_none", "none"),
             ("report_state_ok", "ok"),
             ("report_state_fail", "failed"),
@@ -203,6 +209,7 @@ mod tests {
             hits: 42,
             held_keys: vec![0x5A],
             profile: "tolerance 10".into(),
+            log_path: Some("%LOCALAPPDATA%/log.txt".into()),
             events: vec![Record {
                 at_ms: 0,
                 kind: EventKind::Log,

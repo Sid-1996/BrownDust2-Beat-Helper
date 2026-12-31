@@ -193,8 +193,16 @@ pub enum InjectError {
     /// through UIPI.
     Blocked,
     /// The input queue of the window was full.
+    ///
+    /// The model names the case; the injector does not tell the two
+    /// failures apart yet.
+    #[allow(dead_code)]
     QueueFull,
     /// Something else went wrong.
+    ///
+    /// The model names the case; every refused injection is reported as
+    /// a blocked one today.
+    #[allow(dead_code)]
     Unknown(String),
 }
 
@@ -393,6 +401,10 @@ pub enum LangError {
     /// The pack does not hold a key the interface asked for.
     MissingKey { key: String },
     /// The pack could not be read.
+    ///
+    /// The model names the case; a pack that cannot be read is reported
+    /// as a missing one today.
+    #[allow(dead_code)]
     Parse(String),
 }
 

@@ -551,6 +551,9 @@ impl Settings {
     }
 
     /// Switch to another profile. Returns false when there is none.
+    /// The model supports several profiles; the interface shows one
+    /// (the decision of 2026-12-31).
+    #[allow(dead_code)]
     pub fn set_active_profile(&mut self, id: &str) -> bool {
         if !self.profiles.contains_key(id) {
             return false;
@@ -560,6 +563,7 @@ impl Settings {
     }
 
     /// Add a profile under a new name. Returns false when the name is taken.
+    #[allow(dead_code)]
     pub fn add_profile(&mut self, id: &str, profile: GameProfile) -> bool {
         if id.is_empty() || self.profiles.contains_key(id) {
             return false;
