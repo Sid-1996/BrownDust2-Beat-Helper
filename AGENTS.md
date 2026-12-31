@@ -57,13 +57,15 @@ cargo build --release --manifest-path rust/Cargo.toml
 
 ## 發版流程
 
-1. 更新 `lang/*.ini` 的 `version=`、`README.md` 更新日誌與 `docs/index.html`
-2. 建置 release 執行檔並打包 `bd2-beat-helper.exe` + `lang/` 為 `BrownDust2-Beat-Helper-v{version}.zip`
-3. Commit 文字檔案（不 commit build artifact）
-4. 建立 GitHub Release：
+1. 更新 `lang/*.ini` 的 `version=`、`rust/Cargo.toml`（與 Cargo.lock）版本、`README.md` 更新日誌與 `docs/index.html`
+2. 建置 release 執行檔並打包 `bd2-beat-helper.exe` + `lang/`（zip 根目錄即這兩項，無外層資料夾）為 `BrownDust2-Beat-Helper-v{version}.zip`
+3. Commit 文字檔案（不 commit build artifact），`git push origin main`
+4. 建立並推送 annotated tag，再建立 GitHub Release：
    ```powershell
-   gh release create v1.0.3 `
-     --title "BrownDust2 Beat Helper v1.0.3 (Rust/Slint)" `
-     --notes "版本說明" `
-     "BrownDust2-Beat-Helper-v1.0.3.zip"
+   git tag -a v1.1.0 -m "BrownDust2 Beat Helper v1.1.0"
+   git push origin v1.1.0
+   gh release create v1.1.0 `
+     --title "BrownDust2 Beat Helper v1.1.0 (人機協作)" `
+     --notes-file notes.md `
+     "BrownDust2-Beat-Helper-v1.1.0.zip"
    ```

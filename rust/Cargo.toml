@@ -1,6 +1,6 @@
 [package]
 name = "bd2-beat-helper"
-version = "1.0.3"
+version = "1.1.0"
 edition = "2021"
 # MSRV: the highest rust-version required by the locked dependency tree.
 # parlance 0.1.2 (via fontique -> i-slint-common -> slint 1.19.1) asks for

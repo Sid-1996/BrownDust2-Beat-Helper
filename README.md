@@ -47,7 +47,7 @@
 - **無需安裝 AutoHotkey**，單一 EXE 即可執行
 
 ### 🚀 使用方法
-1. 從 [Releases](https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases) 下載 `BrownDust2-Beat-Helper-v1.0.3.zip`
+1. 從 [Releases](https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases) 下載 `BrownDust2-Beat-Helper-v1.1.0.zip`
 2. 解壓縮到任意資料夾
 3. 雙擊 `bd2-beat-helper.exe` 執行（**不需管理員權限**；若遊戲以管理員執行需向其發送按鍵，請自行右鍵「以管理員身分執行」）
 4. 按 **F1** 恢復預設座標（1920×1080）
@@ -98,12 +98,12 @@
 
 ### 📥 下載
 - **建議**：下載 Zip 解壓縮後使用  
-  [最新 Release：BrownDust2-Beat-Helper-v1.0.3.zip](https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases)
+  [最新 Release：BrownDust2-Beat-Helper-v1.1.0.zip](https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases)
 - 原始碼：[rust/](rust/) 資料夾
 
 ### 🔄 更新日誌
 
-#### Unreleased（開發中）— 人機協作
+#### v1.1.0 (2027-01-01) — 人機協作
 - 🤝 **人機協作仲裁**：新增 `WH_KEYBOARD_LL` 實體鍵感知（過濾 injected 事件），玩家按著的鍵不會被工具的 key-up、停止、退出或畫面中斷釋放砍斷
 - 🔵 **同側藍色交接**：tap 遇到玩家仍按著同鍵時，可取消的短暫等待後乾淨 tap，逾時則以 `up→down` 邊緣脈衝確保命中；另有 `down_only` / `legacy` 策略
 - ⚙️ 新增 `[global.collaboration]` TOML 設定（`enabled` / `tap_policy` / `handoff_wait_ms`），介面新增協作開關，診斷區分工具／玩家按住鍵與仲裁計數
@@ -153,7 +153,7 @@ Features native drag-resize detection overlays, DXGI high-speed color detection,
 - **No AutoHotkey needed** — single portable EXE
 
 ### 🚀 How to Use
-1. Download `BrownDust2-Beat-Helper-v1.0.3.zip` from [Releases](https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases)
+1. Download `BrownDust2-Beat-Helper-v1.1.0.zip` from [Releases](https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases)
 2. Extract to any folder
 3. Double-click `bd2-beat-helper.exe` (**no admin required**; if the game runs elevated and you need key injection, right-click → "Run as administrator")
 4. Press **F1** to restore default coordinates (1920×1080)
@@ -204,12 +204,12 @@ For the workflow where **green detection is off, you play the green holds by han
 
 ### 📥 Download
 - **Recommended**: Download Zip, extract, run  
-  [Latest Release: BrownDust2-Beat-Helper-v1.0.3.zip](https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases)
+  [Latest Release: BrownDust2-Beat-Helper-v1.1.0.zip](https://github.com/Sid-1996/BrownDust2-Beat-Helper/releases)
 - Source code: [`rust/`](rust/) folder
 
 ### 🔄 Changelog
 
-#### Unreleased — Human/tool collaboration
+#### v1.1.0 (2027-01-01) — Human/Tool Collaboration
 - 🤝 **Collaboration arbitration**: a `WH_KEYBOARD_LL` physical-key observer (injected events filtered) ensures keys you hold are not cut by tool key-ups, stop, exit or capture-interruption releases
 - 🔵 **Same-side blue hand-off**: a tap colliding with a physical hold waits (stop-aware) for a clean release-tap, then falls back to an `up→down` edge pulse; `down_only` / `legacy` policies available
 - ⚙️ New `[global.collaboration]` TOML section (`enabled` / `tap_policy` / `handoff_wait_ms`), a UI checkbox, and tool-vs-player held keys plus arbitration counters in diagnostics
